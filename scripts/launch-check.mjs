@@ -54,7 +54,13 @@ const watchdog = setTimeout(() => {
 
 child.on('exit', (code, signal) => {
   clearTimeout(watchdog);
-  rmSync(profile, { recursive: true, force: true });
+  // On Windows the WebView2 helper processes keep the profile locked for a
+  // moment after the app exits; the temporary folder is not worth failing for.
+  try {
+    rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+  } catch (e) {
+    console.warn(`Could not remove the test profile ${profile}: ${e.code ?? e}`);
+  }
   const seconds = ((Date.now() - started) / 1000).toFixed(1);
   if (code === 0) {
     console.log(`✓ AUTEVICO Mediaverse Feeds starts on ${process.platform}/${process.arch} in ${seconds} s`);
