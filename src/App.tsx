@@ -111,7 +111,8 @@ function NativeIntegration() {
   const enabled = useSettings((s) => s.desktopNotifications);
   const prev = useRef({ notifications: 0, messages: 0 });
 
-  // Report the first rendered screen to the shell (start-up self test in CI).
+  // Report the first rendered screen to the shell: it shows the window, which
+  // starts hidden, and ends the start-up self test in CI.
   useEffect(() => {
     native?.ready().catch(() => undefined);
   }, []);

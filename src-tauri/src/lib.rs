@@ -83,8 +83,14 @@ pub fn run() {
             .plugin(
                 // Remember size, position and maximized state of the main
                 // window only; the sign-in window always opens centred.
+                // Visibility is not restored: the main window starts hidden and
+                // is shown once the interface has rendered (see `app_ready`).
                 tauri_plugin_window_state::Builder::default()
                     .with_denylist(&[oauth::OAUTH_WINDOW])
+                    .with_state_flags(
+                        tauri_plugin_window_state::StateFlags::all()
+                            - tauri_plugin_window_state::StateFlags::VISIBLE,
+                    )
                     .build(),
             );
     }
@@ -159,6 +165,10 @@ fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
             .inner_size(1320.0, 900.0)
             .min_inner_size(420.0, 560.0)
             .center()
+            // Start hidden: size, position and maximized state are restored
+            // first and the window only appears once the interface has
+            // painted, instead of flashing an empty frame with just the menu.
+            .visible(false)
             // window.open() (links with target="_blank") opens the browser too.
             .on_new_window(move |url, _features| {
                 platform::open_in_browser(&popup_app, url.as_str());
@@ -173,6 +183,8 @@ fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
 
     let window = builder.build()?;
     log::info!("main window created ({})", window.label());
+    #[cfg(desktop)]
+    platform::show_main_window_fallback(app);
     Ok(())
 }
 

@@ -114,6 +114,8 @@ pub fn arm_smoke_test_timeout(app: &AppHandle) {
 #[tauri::command]
 pub fn app_ready(app: AppHandle) {
     log::info!("interface ready");
+    #[cfg(desktop)]
+    show_main_window(&app);
     if std::env::var_os(crate::SMOKE_TEST_ENV).is_some() {
         log::info!("self test passed");
         app.exit(0);
@@ -160,6 +162,34 @@ pub fn focus_main_window(app: &AppHandle) {
         }
         let _ = window.set_focus();
     }
+}
+
+/// Shows the hidden main window on first start-up. Later calls do nothing,
+/// so a reload of the interface does not steal the focus.
+#[cfg(desktop)]
+pub(crate) fn show_main_window(app: &AppHandle) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static SHOWN: AtomicBool = AtomicBool::new(false);
+    if SHOWN.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if let Some(window) = crate::main_window(app) {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+/// Shows the main window after a few seconds even if the interface never
+/// reports that it is ready (for example after a script error), so the app
+/// cannot end up running invisibly.
+#[cfg(desktop)]
+pub(crate) fn show_main_window_fallback(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || show_main_window(&handle));
+    });
 }
 
 #[tauri::command]
