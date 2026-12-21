@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name={{name}}
+GenericName=Soziale Netzwerke und RSS
+Comment=Bluesky, Mastodon, Pixelfed, Misskey, Lemmy, PeerTube und RSS-Feeds in einer App
+Comment[en]=Bluesky, Mastodon, Pixelfed, Misskey, Lemmy, PeerTube and RSS feeds in one app
+Keywords=Bluesky;Mastodon;Fediverse;ActivityPub;Pixelfed;Misskey;Lemmy;PeerTube;RSS;Feed;
+Categories=Network;InstantMessaging;News;
+Exec={{exec}}
+StartupWMClass={{exec}}
+Icon={{icon}}
+Terminal=false
+StartupNotify=true

@@ -1,0 +1,99 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "AUTEVICO Mediaverse Feeds",
+  "mainBinaryName": "autevico-mediaverse-feeds",
+  "version": "../package.json",
+  "identifier": "de.autevico.mediaversefeeds",
+  "build": {
+    "beforeDevCommand": "npm run dev:web",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [],
+    "withGlobalTauri": false,
+    "security": {
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self'",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "* data: blob:",
+        "media-src": "* data: blob:",
+        "connect-src": "'self' ipc: http://ipc.localhost https: http: data: blob:",
+        "worker-src": "'self' blob:",
+        "frame-src": "https:",
+        "font-src": "'self' data:",
+        "object-src": "'none'",
+        "base-uri": "'none'",
+        "form-action": "'none'"
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "app", "dmg", "appimage", "deb", "rpm"],
+    "createUpdaterArtifacts": true,
+    "publisher": "AUTEVICO",
+    "copyright": "GPL-3.0-or-later",
+    "homepage": "https://github.com/Chrisski333/Feeds",
+    "category": "SocialNetworking",
+    "shortDescription": "Soziale Netzwerke und RSS in einer App",
+    "longDescription": "Ein gemeinsamer Client für Bluesky, Spark, Skylight, Mastodon, Pixelfed, Misskey, Lemmy, PieFed, PeerTube und weitere ActivityPub-Server sowie RSS-Feeds.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
+      "nsis": {
+        "languages": ["German"],
+        "displayLanguageSelector": false,
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "headerImage": "icons/nsis-header.bmp",
+        "sidebarImage": "icons/nsis-sidebar.bmp"
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "12.0",
+      "signingIdentity": "-",
+      "dmg": {
+        "windowSize": { "width": 600, "height": 380 },
+        "appPosition": { "x": 170, "y": 190 },
+        "applicationFolderPosition": { "x": 430, "y": 190 }
+      }
+    },
+    "linux": {
+      "appimage": { "bundleMediaFramework": true },
+      "deb": {
+        "section": "net",
+        "recommends": ["gstreamer1.0-plugins-good", "gstreamer1.0-plugins-bad", "gstreamer1.0-libav"],
+        "desktopTemplate": "linux/autevico-mediaverse-feeds.desktop"
+      },
+      "rpm": {
+        "recommends": ["gstreamer1-plugins-good", "gstreamer1-plugins-bad-free", "gstreamer1-plugin-libav"],
+        "desktopTemplate": "linux/autevico-mediaverse-feeds.desktop"
+      }
+    },
+    "android": {
+      "minSdkVersion": 36
+    },
+    "iOS": {
+      "minimumSystemVersion": "26.0"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdGRTM2QzRGMjFENDE1QzgKUldUSUZkUWhUMnpqZndOMDFuVCtldWs4Y0M3dHhkdmJnUHJlb3lmckt1TzNlS2JlOGhrcGpDK3UK",
+      "endpoints": ["https://github.com/Chrisski333/Feeds/releases/latest/download/latest.json"],
+      "windows": { "installMode": "passive" }
+    },
+    "deep-link": {
+      "mobile": [{ "scheme": ["autevico-mediaverse-feeds"], "appLink": false }]
+    }
+  }
+}

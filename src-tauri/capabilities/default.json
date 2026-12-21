@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Permissions of the main window. The interface only uses Tauri's core APIs (events, window) and the notification API; everything else goes through the app's own commands in src/*.rs. The sign-in window is deliberately not listed: it shows foreign web pages and must not reach any native function.",
+  "windows": ["main"],
+  "permissions": ["core:default", "notification:default"]
+}

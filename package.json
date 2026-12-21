@@ -1,0 +1,55 @@
+{
+  "name": "autevico-mediaverse-feeds",
+  "version": "2.0.0",
+  "private": true,
+  "description": "AUTEVICO Mediaverse Feeds – one client for Bluesky (AT Protocol), Mastodon, Pixelfed and the Fediverse (ActivityPub) and RSS feeds, for Windows, macOS, Linux, Android and iOS/iPadOS.",
+  "license": "GPL-3.0-or-later",
+  "author": {
+    "name": "AUTEVICO"
+  },
+  "homepage": "https://github.com/Chrisski333/Feeds",
+  "engines": {
+    "node": ">=24"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "tauri dev",
+    "dev:web": "vite",
+    "build": "tsc -b && vite build",
+    "tauri": "tauri",
+    "app": "tauri build --no-bundle",
+    "dist": "tauri build",
+    "android": "tauri android build --apk",
+    "ios": "tauri ios build --no-sign",
+    "test": "vitest run",
+    "typecheck": "tsc -b",
+    "icons": "node scripts/build-icons.mjs",
+    "e2e": "node e2e/smoke.mjs",
+    "launch-check": "node scripts/launch-check.mjs",
+    "e2e:video": "node e2e/video.mjs"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0"
+  },
+  "devDependencies": {
+    "@atproto/api": "^0.34.2",
+    "@tanstack/react-query": "^5.108.9",
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "dompurify": "^3.5.2",
+    "hls.js": "^1.7.5",
+    "jsdom": "^31.3.0",
+    "marked": "^18.4.2",
+    "playwright-core": "^1.66.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.8",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5",
+    "vitest": "^5.1.2",
+    "zustand": "^5.1.0"
+  }
+}

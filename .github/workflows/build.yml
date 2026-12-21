@@ -1,0 +1,566 @@
+name: Build
+
+# Builds and tests AUTEVICO Mediaverse Feeds for every platform.
+#
+# - Every push: tests, end-to-end checks and all packages; the packages are
+#   available under "Actions → run → Artifacts" for 7 days.
+# - Pushes to "main" and tags "v…" are also published as GitHub release
+#   v<version>. The desktop apps fetch their automatic updates from the
+#   release's latest.json; the phone apps link to the newest .apk/.ipa.
+#   The version comes from package.json; if a release with that version
+#   already exists, the last digit counts up (2.0.0 → 2.0.1 → …) until
+#   package.json is raised.
+#
+# Optional repository secrets (Settings → Secrets and variables → Actions):
+#   TAURI_SIGNING_PRIVATE_KEY           minisign key for desktop updates (without
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  it no latest.json is published)
+#   ANDROID_KEYSTORE_BASE64             release keystore (base64) with its
+#   ANDROID_KEYSTORE_PASSWORD           passwords and alias; without it every
+#   ANDROID_KEY_ALIAS                   build is signed with a throw-away key and
+#   ANDROID_KEY_PASSWORD                cannot be installed over an earlier one
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: Determine version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
+          else
+            BASE=$(node -p "require('./package.json').version")
+            IFS=. read -r MA MI PA <<< "$BASE"
+            # Highest patch number already released for MA.MI
+            LAST=$(gh api "repos/$REPO/releases?per_page=100" --jq '.[].tag_name' \
+              | sed -n "s/^v$MA\.$MI\.\([0-9]\+\)$/\1/p" | sort -n | tail -1)
+            if [ -n "$LAST" ] && [ "$LAST" -ge "$PA" ]; then PA=$((LAST + 1)); fi
+            VERSION="$MA.$MI.$PA"
+          fi
+          echo "Version: $VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  # Unit tests and end-to-end checks of the interface in Chromium.
+  interface:
+    name: Interface tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Unit tests
+        run: npm test
+      - name: Build the interface (type check included)
+        run: npm run build
+      - name: Install Chromium for Playwright
+        run: npx playwright-core install --with-deps chromium
+      - name: Smoke test with screenshots
+        run: node e2e/smoke.mjs test-results/smoke
+      - name: Video playback (test videos)
+        run: node e2e/video.mjs test-results/video
+      - name: Video playback (real Bluesky and Mastodon videos)
+        continue-on-error: true
+        env:
+          VIDEO_REAL: '1'
+        run: node e2e/video.mjs test-results/video-real
+      - name: Upload screenshots
+        if: always()
+        # Only for troubleshooting – a full storage quota must not fail the build
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: Screenshots
+          path: test-results
+          if-no-files-found: ignore
+          retention-days: 3
+
+  # Desktop apps. Every package is built and started on its own system.
+  desktop:
+    name: ${{ matrix.name }}
+    needs: version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundles: nsis
+          - name: Windows ARM
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            bundles: nsis
+          - name: macOS
+            os: macos-latest
+            target: universal-apple-darwin
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+            bundles: app,dmg
+          - name: Linux x64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            bundles: appimage,deb,rpm
+          - name: Linux ARM
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            bundles: appimage,deb,rpm
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-targets || matrix.target }}
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.target }}
+
+      - name: System libraries (Linux)
+        if: runner.os == 'Linux'
+        # WebKitGTK and GTK for the web view, GStreamer for audio/video,
+        # libarchive-tools/zstd for the Arch package, xvfb for the start check
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev patchelf xdg-utils \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav \
+            libarchive-tools zstd xvfb
+
+      - run: npm ci
+
+      - name: Set the version
+        # tauri.conf.json takes its version from package.json
+        run: npm pkg set version="$VERSION"
+
+      - name: Rust checks (Linux x64)
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        working-directory: src-tauri
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+
+      - name: Updater signing
+        # Without the secret the packages are built without update signatures
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -n "$KEY" ]; then
+            echo '{}' > "$RUNNER_TEMP/ci.conf.json"
+          else
+            echo '{"bundle":{"createUpdaterArtifacts":false}}' > "$RUNNER_TEMP/ci.conf.json"
+            echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not set – no automatic desktop updates for this build"
+          fi
+
+      - name: Build the app
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # linuxdeploy is itself an AppImage; run it without FUSE
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: npx tauri build --ci --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config "$RUNNER_TEMP/ci.conf.json"
+
+      - name: Collect packages
+        run: node scripts/collect-artifacts.mjs "$VERSION" ${{ matrix.target }}
+
+      - name: Portable version (Windows)
+        if: runner.os == 'Windows'
+        # A single .exe in a ZIP; needs the WebView2 runtime that ships with Windows 10/11
+        shell: pwsh
+        run: |
+          $arch = if ('${{ matrix.target }}'.StartsWith('aarch64')) { 'arm64' } else { 'x64' }
+          $dir = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\portable"
+          Copy-Item "src-tauri\target\${{ matrix.target }}\release\autevico-mediaverse-feeds.exe" "$dir\AUTEVICO Mediaverse Feeds.exe"
+          Compress-Archive -Path "$dir\*" -DestinationPath "out\AUTEVICO-Mediaverse-Feeds-$env:VERSION-Windows-$arch-Portable.zip"
+
+      - name: Arch Linux package
+        if: runner.os == 'Linux'
+        # Repackages the .deb for pacman (Arch, CachyOS, Manjaro). The binary is
+        # marked as a pacman package so it leaves updates to the package manager.
+        run: |
+          ARCH=$(uname -m)
+          DEB=$(ls out/*.deb)
+          PKG="$RUNNER_TEMP/arch"
+          rm -rf "$PKG" && mkdir -p "$PKG"
+          dpkg-deb -x "$DEB" "$PKG"
+          BIN="$PKG/usr/bin/autevico-mediaverse-feeds"
+          perl -0777 -pi -e 's/__TAURI_BUNDLE_TYPE_VAR_DEB/__TAURI_BUNDLE_TYPE_VAR_PAC/g' "$BIN"
+          grep -q __TAURI_BUNDLE_TYPE_VAR_PAC "$BIN" || { echo "bundle type marker not found"; exit 1; }
+          {
+            echo "pkgname = autevico-mediaverse-feeds"
+            echo "pkgbase = autevico-mediaverse-feeds"
+            echo "pkgver = $VERSION-1"
+            echo "pkgdesc = Bluesky, Mastodon, Pixelfed, Misskey, Lemmy, PeerTube und RSS in einer App"
+            echo "url = https://github.com/${{ github.repository }}"
+            echo "builddate = $(date +%s)"
+            echo "packager = AUTEVICO"
+            echo "size = $(du -sb "$PKG/usr" | cut -f1)"
+            echo "arch = $ARCH"
+            echo "license = GPL-3.0-or-later"
+            echo "depend = webkit2gtk-4.1"
+            echo "depend = gtk3"
+            echo "optdepend = gst-plugins-good: audio and video playback"
+            echo "optdepend = gst-plugins-bad: audio and video playback"
+            echo "optdepend = gst-libav: audio and video playback"
+          } > "$PKG/.PKGINFO"
+          cd "$PKG"
+          LANG=C bsdtar -czf .MTREE --format=mtree --options='!all,use-set,type,uid,gid,mode,time,size,md5,sha256,link' .PKGINFO usr
+          LANG=C bsdtar --uid 0 --gid 0 --uname root --gname root -cf - .MTREE .PKGINFO usr | zstd -19 -T0 -q \
+            > "$GITHUB_WORKSPACE/out/AUTEVICO-Mediaverse-Feeds-$VERSION-Linux-$ARCH.pkg.tar.zst"
+
+      - name: Check the signature (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          APP="src-tauri/target/${{ matrix.target }}/release/bundle/macos/AUTEVICO Mediaverse Feeds.app"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          lipo -archs "$APP/Contents/MacOS/autevico-mediaverse-feeds"
+
+      - name: Start the packaged app (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npm run launch-check
+
+      - name: Start the packaged app (Windows/macOS)
+        if: runner.os != 'Linux'
+        run: npm run launch-check
+
+      - run: ls -la out
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: bundle-${{ matrix.target }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  # Android 16 or newer (API level 36), 64-bit ARM and x86.
+  android:
+    name: Android
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: android
+
+      - run: npm ci
+
+      - name: Set the version
+        run: npm pkg set version="$VERSION"
+
+      - name: Generate the Android project
+        run: |
+          # The runner image ships the Android SDK and NDK
+          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          npx tauri android init --ci
+          RES=src-tauri/gen/android/app/src/main/res
+          # Replace the generated launcher icons by the adaptive icon (with a
+          # monochrome layer for themed icons) from src-tauri/mobile/android
+          rm -f $RES/mipmap-*/ic_launcher*.png $RES/mipmap-*/ic_launcher*.webp
+          rm -rf $RES/mipmap-anydpi-v26
+          cp -R src-tauri/mobile/android/res/. $RES/
+          cat src-tauri/mobile/android/release-signing.gradle.kts >> src-tauri/gen/android/app/build.gradle.kts
+
+      - name: Signing key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          STORE="$RUNNER_TEMP/release.jks"
+          if [ -n "$KEYSTORE" ]; then
+            echo "$KEYSTORE" | base64 -d > "$STORE"
+            { echo "AMF_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"; echo "AMF_KEY_ALIAS=$KEY_ALIAS"; echo "AMF_KEY_PASSWORD=$KEY_PASSWORD"; } >> "$GITHUB_ENV"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set – the APK is signed with a throw-away key and cannot be installed over an earlier version"
+            PASS=$(openssl rand -hex 16)
+            echo "::add-mask::$PASS"
+            keytool -genkeypair -keystore "$STORE" -storepass "$PASS" -keypass "$PASS" -alias release \
+              -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=AUTEVICO Mediaverse Feeds" -noprompt
+            { echo "AMF_KEYSTORE_PASSWORD=$PASS"; echo "AMF_KEY_ALIAS=release"; echo "AMF_KEY_PASSWORD=$PASS"; } >> "$GITHUB_ENV"
+          fi
+          echo "AMF_KEYSTORE=$STORE" >> "$GITHUB_ENV"
+
+      - name: Build the APK
+        run: npx tauri android build --ci --apk --target aarch64 --target x86_64
+
+      - name: Collect the APK
+        run: |
+          mkdir -p out
+          APK=$(find src-tauri/gen/android/app/build/outputs/apk -name '*release*.apk' | head -1)
+          test -n "$APK"
+          # Prove that the APK is signed and requires Android 16 (API 36)
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs "$APK" | head -3
+          "$BT/aapt2" dump badging "$APK" | grep -E "^(package|minSdkVersion|targetSdkVersion)"
+          cp "$APK" "out/AUTEVICO-Mediaverse-Feeds-$VERSION-Android.apk"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bundle-android
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  # iOS and iPadOS 26 or newer. Unsigned IPA for sideloading (e.g. AltStore,
+  # Sideloadly) until an Apple developer account is available.
+  ios:
+    name: iOS/iPadOS
+    needs: version
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Select the newest Xcode (26 or newer)
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+          MAJOR=$(xcodebuild -version | sed -n 's/^Xcode \([0-9]*\).*/\1/p')
+          [ "$MAJOR" -ge 26 ] || { echo "Xcode 26 or newer is required"; exit 1; }
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ios
+
+      - run: npm ci
+
+      - name: Set the version
+        run: npm pkg set version="$VERSION"
+
+      - name: Generate the Xcode project
+        run: |
+          npx tauri ios init --ci
+          # App icon with dark and tinted variants (home screen styles)
+          ICONS=src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset
+          rm -rf "$ICONS"
+          cp -R src-tauri/mobile/ios/AppIcon.appiconset "$ICONS"
+
+      - name: Build the IPA (unsigned)
+        run: npx tauri ios build --ci --no-sign --target aarch64
+
+      - name: Collect the IPA
+        run: |
+          mkdir -p out
+          IPA=$(find src-tauri/gen/apple -name '*.ipa' | head -1)
+          test -n "$IPA"
+          cp "$IPA" "out/AUTEVICO-Mediaverse-Feeds-$VERSION-iOS.ipa"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bundle-ios
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  # Publishes all packages as a GitHub release, together with latest.json
+  # for the desktop updater.
+  release:
+    name: Publish release
+    needs: [version, interface, desktop, android, ios]
+    # The iOS build is optional: a release also goes out when it failed
+    if: >-
+      !cancelled() &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) &&
+      needs.interface.result == 'success' && needs.desktop.result == 'success' && needs.android.result == 'success'
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: bundle-*
+          path: out
+          merge-multiple: true
+
+      - name: Update manifest
+        run: node scripts/updater-manifest.mjs "$VERSION" out ${{ github.repository }} && ls -la out
+
+      - uses: softprops/action-gh-release@v3
+        with:
+          tag_name: v${{ env.VERSION }}
+          name: AUTEVICO Mediaverse Feeds ${{ env.VERSION }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          body: |
+            Automatisch gebaut aus ${{ github.sha }}.
+
+            **Windows 10/11:** `Windows-x64-Setup.exe` (Intel/AMD) oder `Windows-arm64-Setup.exe` (ARM) · Portable-Version als ZIP
+            **macOS 12 oder neuer:** `macOS.dmg` (Apple Silicon und Intel)
+            **Linux:** `.AppImage` (alle Distributionen) · `.deb` (Debian, Ubuntu, Mint) · `.rpm` (Fedora, openSUSE) · `.pkg.tar.zst` (Arch, CachyOS, Manjaro: `sudo pacman -U …`)
+            **Android 16 oder neuer:** `Android.apk` direkt installieren
+            **iOS/iPadOS 26 oder neuer:** `iOS.ipa` – noch unsigniert, nur per Sideloading (z. B. AltStore, Sideloadly)
+          files: |
+            out/*.exe
+            out/*.zip
+            out/*.dmg
+            out/*.app.tar.gz
+            out/*.AppImage
+            out/*.deb
+            out/*.rpm
+            out/*.pkg.tar.zst
+            out/*.apk
+            out/*.ipa
+            out/latest.json
+
+  # Reproduces an installation as users do it on the newest macOS: open the
+  # DMG, copy the app to /Applications and start it, also with the quarantine
+  # flag a browser download sets. Collects crash reports.
+  macos-install:
+    name: macOS – installation as users do it
+    needs: desktop
+    runs-on: macos-latest
+    timeout-minutes: 25
+    env:
+      APP: /Applications/AUTEVICO Mediaverse Feeds.app
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: bundle-universal-apple-darwin
+          path: dl
+
+      - name: Install from the DMG
+        run: |
+          sw_vers; uname -m
+          hdiutil attach dl/*.dmg -nobrowse -mountpoint /Volumes/AMF
+          ls -la /Volumes/AMF
+          cp -R "/Volumes/AMF/AUTEVICO Mediaverse Feeds.app" /Applications/
+          hdiutil detach /Volumes/AMF
+          codesign -dv --verbose=2 "$APP" 2>&1 || true
+          codesign --verify --deep --strict --verbose=2 "$APP"
+
+      - name: Start check of the installed app
+        run: npm run launch-check
+        env:
+          AMF_EXECUTABLE: ${{ env.APP }}/Contents/MacOS/autevico-mediaverse-feeds
+
+      - name: Start with quarantine flag (as after a browser download)
+        continue-on-error: true
+        run: |
+          xattr -w -r com.apple.quarantine "0083;$(printf %x $(date +%s));Safari;" "$APP" || true
+          spctl -a -vv "$APP" 2>&1 || true
+          AMF_EXECUTABLE="$APP/Contents/MacOS/autevico-mediaverse-feeds" npm run launch-check
+
+      - name: Video playback in WebKit (the engine of the app on macOS)
+        continue-on-error: true
+        run: |
+          npm ci
+          npm run build
+          npx playwright-core install webkit
+          BROWSER=webkit node e2e/video.mjs test-results/video-webkit
+
+      - name: Crash reports and system log
+        if: always()
+        run: |
+          ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i -e autevico -e mediaverse || echo "no crash reports"
+          for f in ~/Library/Logs/DiagnosticReports/*autevico*; do [ -f "$f" ] && { echo "=== $f"; head -120 "$f"; }; done
+          log show --last 15m --style compact --predicate 'process CONTAINS[c] "autevico"' 2>/dev/null | tail -150 || true
+
+  # Cleanup: only the current build and the previous one are kept. Older
+  # releases (with their tags) and runs of this workflow are deleted.
+  cleanup:
+    name: Delete old versions
+    needs: release
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      KEEP: 2
+    steps:
+      - name: Delete older releases and tags
+        run: |
+          gh api "repos/$REPO/releases?per_page=100" --jq 'sort_by(.created_at) | reverse | .[] | "\(.id) \(.tag_name)"' \
+            | tail -n +$((KEEP + 1)) | while read -r id tag; do
+              echo "Deleting release $tag"
+              gh api -X DELETE "repos/$REPO/releases/$id"
+              gh api -X DELETE "repos/$REPO/git/refs/tags/$tag" || true
+            done
+
+      - name: Delete older workflow runs with their artifacts
+        run: |
+          # Completed runs of this workflow, newest first; the running one counts as the current build
+          gh api "repos/$REPO/actions/workflows/build.yml/runs?status=completed&per_page=100" --jq '.workflow_runs[] | "\(.id) \(.run_number)"' \
+            | grep -v "^${{ github.run_id }} " | tail -n +$KEEP | while read -r id num; do
+              echo "Deleting run #$num"
+              gh api -X DELETE "repos/$REPO/actions/runs/$id" || true
+            done

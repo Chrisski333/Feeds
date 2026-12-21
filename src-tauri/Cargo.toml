@@ -1,0 +1,66 @@
+# Native shell of AUTEVICO Mediaverse Feeds.
+#
+# The user interface is the React/TypeScript app in ../src. This crate wraps it
+# in a Tauri window (desktop) or activity/view controller (Android, iOS/iPadOS)
+# and provides the few things a web page cannot do on its own:
+#   * network requests without CORS restrictions (src/net.rs)
+#   * OAuth sign-in for Mastodon, Pixelfed, Misskey & co. (src/oauth.rs)
+#   * self-updates from GitHub releases (src/updates.rs)
+#   * the native menu bar, badges, notifications and file dialogs
+[package]
+name = "autevico-mediaverse-feeds"
+version = "2.0.0"
+description = "AUTEVICO Mediaverse Feeds"
+authors = ["AUTEVICO"]
+license = "GPL-3.0-or-later"
+repository = "https://github.com/Chrisski333/Feeds"
+edition = "2024"
+rust-version = "1.100"
+
+[lib]
+# The `_lib` suffix avoids a name clash with the binary on Windows
+# (cargo issue #8519). `staticlib` is needed for iOS, `cdylib` for Android.
+name = "mediaverse_feeds_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-deep-link = "2"
+tauri-plugin-log = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+url = "2"
+tokio = { version = "1", features = ["sync", "time"] }
+# HTTP client for the CORS-free network bridge. rustls with the `ring` crypto
+# provider builds everywhere (including Android and iOS) without C toolchains
+# such as cmake or nasm.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "http2", "charset", "cookies", "gzip", "brotli", "deflate", "zstd", "system-proxy"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+
+# Android has no simple system trust store API usable from Rust without extra
+# Java glue, so the Mozilla root store is bundled there instead.
+[target.'cfg(target_os = "android")'.dependencies]
+webpki-roots = "1"
+
+# Desktop-only plugins: these features do not exist on phones and tablets.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+tauri-plugin-window-state = "2"
+
+[profile.release]
+# Smaller, faster binaries for the release builds.
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
