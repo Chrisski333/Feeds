@@ -189,10 +189,6 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # Optional: Microsoft's unlock token for taskbar pinning on Windows
-          # (Limited Access Feature, see src-tauri/src/taskbar.rs)
-          AMF_TASKBAR_LAF_TOKEN: ${{ secrets.AMF_TASKBAR_LAF_TOKEN }}
-          AMF_TASKBAR_LAF_ATTESTATION: ${{ secrets.AMF_TASKBAR_LAF_ATTESTATION }}
           # linuxdeploy is itself an AppImage; run it without FUSE
           APPIMAGE_EXTRACT_AND_RUN: '1'
         run: npx tauri build --ci --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config "$RUNNER_TEMP/ci.conf.json"

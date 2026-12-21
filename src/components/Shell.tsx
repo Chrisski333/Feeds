@@ -295,7 +295,7 @@ function MyFeeds() {
     <div className="side-card">
       <h3>Meine Feeds</h3>
       <Link to="/" className="side-link">
-        <Icon name="all-feeds" /> Alles zusammen
+        <Icon name="all-feeds" /> Gemeinsamer Feed
       </Link>
       {mixes.map((m) => (
         <Link key={m.id} to={`/mix/${m.id}`} className="side-link">

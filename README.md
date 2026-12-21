@@ -10,7 +10,7 @@ AUTEVICO Mediaverse Feeds ist ein eigenständiges Programm – kein Browser, kei
 
 | System | Datei | |
 | --- | --- | --- |
-| **Windows 10/11** | `…-Windows-x64-Setup.exe` | Installer für Intel/AMD (für alle Nutzer oder nur für dich, Startmenü-Verknüpfung, automatische Updates) |
+| **Windows 10/11** | `…-Windows-x64-Setup.exe` | Installer für Intel/AMD (Sprachauswahl, für alle Nutzer oder nur für dich, Startmenü-Verknüpfung, automatische Updates) |
 | | `…-Windows-arm64-Setup.exe` | Installer für ARM-Geräte (z. B. Snapdragon) |
 | | `…-Windows-x64-Portable.zip` | ohne Installation: entpacken und starten |
 | **macOS 12 oder neuer** | `…-macOS.dmg` | für Apple Silicon und Intel |
@@ -107,7 +107,7 @@ Die Pakete werden automatisch von GitHub Actions gebaut (Workflow „Build“). 
 ### Desktop
 - **Automatische Updates**: Die App sucht beim Start und alle 6 Stunden nach einer neuen Version. Sie wird heruntergeladen, ihre Signatur geprüft und nach einem Klick installiert – unter Windows, macOS und mit AppImage, .deb und .rpm. Das Arch-Paket überlässt Updates pacman; die portable Version weist auf neue Downloads hin. Quelle sind die GitHub-Releases dieses Repositorys – dafür muss es öffentlich sein.
 - **Spaltenansicht** („Spalten“ in der Seitenleiste): beliebig viele Feeds, kombinierte Feeds und Mitteilungen nebeneinander, jede Spalte scrollt für sich; Spalten verschieben, entfernen; jede Spalte kann eigene Breite haben (Ziehgriff am rechten Rand, Pfeiltasten oder Menü im Spaltenkopf; Doppelklick auf den Griff stellt die allgemeine Breite wieder her). Spalten außerhalb des Fensters erreicht man über die Pfeile am Rand, die Bildlaufleiste, das Mausrad über den Spaltenköpfen (oder mit Umschalttaste) und Alt+←/→.
-- **Windows-Installer**: installiert standardmäßig **für alle Nutzer** (Programme-Ordner, fragt nach Administratorrechten); alternativ nur für das eigene Konto. Auf der letzten Seite lässt sich das Programm **an die Taskleiste anheften**. Windows erlaubt Installern das Anheften nicht selbst – das Programm fragt deshalb beim ersten Start Windows, das seinerseits um Bestätigung bittet. Lässt Windows das nicht zu (Gruppenrichtlinie oder ohne Microsofts Freischaltung dieser Funktion für Desktop-Programme), zeigt das Programm, wie man es per Rechtsklick auf das Taskleistensymbol selbst anheftet; unter *Einstellungen → Desktop* lässt sich das jederzeit erneut versuchen.
+- **Windows-Installer**: fragt zuerst nach der Sprache des Setups (vorausgewählt ist die Systemsprache, sonst Englisch) und installiert standardmäßig **für alle Nutzer** in den Programme-Ordner; alternativ nur für das eigene Konto. Wer das Setup ohne Administratorrechte startet, bekommt die Auswahl ebenfalls – „für alle Nutzer“ startet das Setup dann mit Administratorrechten neu (Windows fragt nach). Eine bisherige Installation nur für das eigene Konto wird dabei ersetzt; Konten und Einstellungen bleiben erhalten.
 - Eigenes Programmfenster, das sich Größe und Position merkt; nur eine Instanz gleichzeitig.
 - Deutsche **Menüleiste** (Datei, Bearbeiten, Gehe zu, Ansicht, Fenster, Hilfe) mit Tastenkürzeln: `Strg/⌘+N` neuer Beitrag, `Strg/⌘+1…9` Bereiche, `Strg/⌘+F` Suche, `F5` aktualisieren, `Strg/⌘+Plus/Minus/0` Zoom, `⌘+,` Einstellungen (macOS).
 - **Systembenachrichtigungen** bei neuen Mitteilungen und Nachrichten, **Zähler im Dock/in der Taskleiste**.

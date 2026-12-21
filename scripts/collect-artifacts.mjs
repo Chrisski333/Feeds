@@ -3,9 +3,9 @@
  * Collects the bundles produced by `tauri build` into `out/` under uniform,
  * descriptive release file names, e.g.
  *
- *   AUTEVICO-Mediaverse-Feeds-3.0.0-Windows-x64-Setup.exe
- *   AUTEVICO-Mediaverse-Feeds-3.0.0-macOS.dmg
- *   AUTEVICO-Mediaverse-Feeds-3.0.0-Linux-x86_64.AppImage
+ *   AUTEVICO-Mediaverse-Feeds-3.0.2-Windows-x64-Setup.exe
+ *   AUTEVICO-Mediaverse-Feeds-3.0.2-macOS.dmg
+ *   AUTEVICO-Mediaverse-Feeds-3.0.2-Linux-x86_64.AppImage
  *
  * Updater signatures (`*.sig`, only present when the build was signed with
  * TAURI_SIGNING_PRIVATE_KEY) are copied next to their file with the same new

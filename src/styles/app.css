@@ -226,6 +226,8 @@ img {
   display: flex;
   flex-direction: column;
   font-size: 1.1rem;
+  /* Semi-bold: lighter than the heading weight of the rest of the brand. */
+  font-weight: 600;
   line-height: 1.1;
   background: var(--brand-grad);
   -webkit-background-clip: text;

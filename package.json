@@ -1,6 +1,6 @@
 {
   "name": "autevico-mediaverse-feeds",
-  "version": "3.0.0",
+  "version": "3.0.2",
   "private": true,
   "description": "AUTEVICO Mediaverse Feeds – one client for Bluesky (AT Protocol), Mastodon, Pixelfed and the Fediverse (ActivityPub), Nostr and RSS feeds, for Windows, macOS, Linux, Android and iOS/iPadOS.",
   "license": "GPL-3.0-or-later",

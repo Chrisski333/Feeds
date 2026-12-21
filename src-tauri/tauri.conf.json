@@ -50,8 +50,8 @@
     "windows": {
       "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
       "nsis": {
-        "languages": ["German"],
-        "displayLanguageSelector": false,
+        "languages": ["English", "German", "French", "Spanish", "Italian", "Dutch", "Portuguese", "PortugueseBR", "Polish", "Swedish", "Norwegian", "Turkish", "Russian", "Ukrainian", "Bulgarian", "Japanese", "Korean", "SimpChinese", "TradChinese", "Vietnamese", "Arabic", "Hebrew", "Farsi"],
+        "displayLanguageSelector": true,
         "installMode": "both",
         "installerIcon": "icons/icon.ico",
         "headerImage": "icons/nsis-header.bmp",
