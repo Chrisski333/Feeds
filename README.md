@@ -2,7 +2,7 @@
 
 <h1 align="center">AUTEVICO Mediaverse Feeds</h1>
 
-<p align="center">App für <strong>Windows, macOS, Linux, Android und iOS/iPadOS</strong>: ein gemeinsamer Client für <strong>Bluesky</strong>, <strong>Spark</strong> und <strong>Skylight</strong> (AT Protocol), <strong>Mastodon</strong>, <strong>Pixelfed</strong>, <strong>Misskey</strong>, <strong>Lemmy</strong>, <strong>PieFed</strong>, <strong>PeerTube</strong> und weitere <strong>ActivityPub</strong>-Server – plus <strong>RSS-, Atom- und JSON-Feeds</strong>. Alles in einem Programm, auf Wunsch in einem einzigen Feed.</p>
+<p align="center">App für <strong>Windows, macOS, Linux, Android und iOS/iPadOS</strong>: ein gemeinsamer Client für <strong>Bluesky</strong>, <strong>Spark</strong> und <strong>Skylight</strong> (AT Protocol), <strong>Mastodon</strong>, <strong>Pixelfed</strong>, <strong>Misskey</strong>, <strong>Lemmy</strong>, <strong>PieFed</strong>, <strong>PeerTube</strong> und weitere <strong>ActivityPub</strong>-Server, <strong>Nostr</strong> – plus <strong>RSS-, Atom- und JSON-Feeds</strong>. Alles in einem Programm, auf Wunsch in einem einzigen Feed.</p>
 
 ## Installation
 
@@ -10,7 +10,7 @@ AUTEVICO Mediaverse Feeds ist ein eigenständiges Programm – kein Browser, kei
 
 | System | Datei | |
 | --- | --- | --- |
-| **Windows 10/11** | `…-Windows-x64-Setup.exe` | Installer für Intel/AMD (Startmenü-Verknüpfung, automatische Updates) |
+| **Windows 10/11** | `…-Windows-x64-Setup.exe` | Installer für Intel/AMD (für alle Nutzer oder nur für dich, Startmenü-Verknüpfung, automatische Updates) |
 | | `…-Windows-arm64-Setup.exe` | Installer für ARM-Geräte (z. B. Snapdragon) |
 | | `…-Windows-x64-Portable.zip` | ohne Installation: entpacken und starten |
 | **macOS 12 oder neuer** | `…-macOS.dmg` | für Apple Silicon und Intel |
@@ -58,6 +58,7 @@ Die Pakete werden automatisch von GitHub Actions gebaut (Workflow „Build“). 
 - **Misskey** (und CherryPick u. a.) über die native Misskey-API: Anmeldung per MiAuth; MFM-Formatierung, Renotes und Zitate, Reaktionen (als Likes gezählt), Kanäle, Antennen, Listen, Favoriten, Chats.
 - **Lemmy und PieFed**: Anmeldung mit Benutzername und Passwort (inkl. 2FA); Beiträge mit Titel in Communities, verschachtelte Kommentare, **Up- und Downvotes**, Communities suchen, öffnen und abonnieren, Gespeichertes, private Nachrichten. **Moderation** eigener Communities: Beiträge und Kommentare entfernen/wiederherstellen, sperren, anheften, Personen verbannen und **Meldungen** bearbeiten.
 - **PeerTube**: Anmeldung mit Benutzername und Passwort; Abo-Videos, lokale/alle/angesagte Videos und Livestreams, Wiedergabe in der App (HLS), Kommentare, Bewertungen (👍/👎), „Später ansehen“ als Lesezeichen, Kanäle abonnieren, **Video-Upload** und **Livestreams starten** (Server-URL und Streamschlüssel für OBS & Co.).
+- **Nostr**: Anmeldung mit dem privaten Schlüssel (`nsec`) oder nur lesend mit dem öffentlichen (`npub`); auf Wunsch erzeugt die App einen neuen Schlüssel. Der Schlüssel bleibt auf dem Gerät, Beiträge werden in der App signiert und direkt an die eigenen Relays geschickt (veröffentlichte Relay-Liste nach NIP-65 wird übernommen). Startseite der gefolgten Personen, globaler Feed, Hashtags, Threads (NIP-10), Reposts und Zitate, Reaktionen als Likes, Lesezeichen, angepinnte Beiträge, Folgen-Sets als Listen, Stummschalten, Melden, Zaps in den Mitteilungen, Suche über Such-Relays (NIP-50) sowie verschlüsselte **Direktnachrichten nach NIP-17**. Bilder und Videos werden auf einen Blossom-Server hochgeladen.
 - Beim Eintragen eines Servers erkennt die App die Software und wechselt bei Bedarf automatisch zum passenden Anmeldeweg.
 - Jedes Konto bekommt eine **Farbe**, die seine Beiträge im gemeinsamen Feed markiert.
 
@@ -77,7 +78,7 @@ Die Pakete werden automatisch von GitHub Actions gebaut (Workflow „Build“). 
 - Profile mit Banner, Feldern (inkl. verifizierter Links), Follower-Listen, Folgen/Entfolgen, Folgeanfragen, Stummschalten, Blockieren, Benachrichtigung bei neuen Beiträgen, Listen verwalten, **Profil bearbeiten**. Pixelfed-Profile als **Fotoraster**. Pixelfed-**Stories** (ansehen, beantworten, eigene veröffentlichen und löschen) über dem Feed und Pixelfed-**Sammlungen** (ansehen, anlegen, bearbeiten, Beiträge hinzufügen und entfernen).
 - **Moderation & Filter** je Konto: stummgeschaltete und blockierte Konten und Server, abonnierte Moderationslisten, **Mastodon-Filter** anlegen und bearbeiten, **stummgeschaltete Wörter** und **Labeler-Abos** bei Bluesky (inkl. Einstellung je Label) – sie werden auch in AUTEVICO Mediaverse Feeds angewendet.
 - **Mitteilungen** aller Konten in einer Liste (gruppiert wie bei Bluesky), Filter „Erwähnungen“, Ungelesen-Zähler.
-- **Direktnachrichten**: Bluesky-Chats, Fediverse-Unterhaltungen, Misskey-Chats und private Nachrichten bei Lemmy/PieFed (PeerTube und Spark kennen keine Direktnachrichten).
+- **Direktnachrichten**: Bluesky-Chats, Fediverse-Unterhaltungen, Misskey-Chats, private Nachrichten bei Lemmy/PieFed und verschlüsselte Nostr-Nachrichten (PeerTube und Spark kennen keine Direktnachrichten).
 - **Suche über alle Konten gleichzeitig** oder ein einzelnes Konto (Beiträge, Personen, Hashtags, Bluesky-/Spark-Feeds, Lemmy-Communities, URLs auflösen), **Entdecken** (Trends, Vorschläge, beliebte Feeds), Hashtag-Seiten mit Folgen.
 
 ### Medien direkt in der App
@@ -106,6 +107,7 @@ Die Pakete werden automatisch von GitHub Actions gebaut (Workflow „Build“). 
 ### Desktop
 - **Automatische Updates**: Die App sucht beim Start und alle 6 Stunden nach einer neuen Version. Sie wird heruntergeladen, ihre Signatur geprüft und nach einem Klick installiert – unter Windows, macOS und mit AppImage, .deb und .rpm. Das Arch-Paket überlässt Updates pacman; die portable Version weist auf neue Downloads hin. Quelle sind die GitHub-Releases dieses Repositorys – dafür muss es öffentlich sein.
 - **Spaltenansicht** („Spalten“ in der Seitenleiste): beliebig viele Feeds, kombinierte Feeds und Mitteilungen nebeneinander, jede Spalte scrollt für sich; Spalten verschieben, entfernen; jede Spalte kann eigene Breite haben (Ziehgriff am rechten Rand, Pfeiltasten oder Menü im Spaltenkopf; Doppelklick auf den Griff stellt die allgemeine Breite wieder her). Spalten außerhalb des Fensters erreicht man über die Pfeile am Rand, die Bildlaufleiste, das Mausrad über den Spaltenköpfen (oder mit Umschalttaste) und Alt+←/→.
+- **Windows-Installer**: installiert standardmäßig **für alle Nutzer** (Programme-Ordner, fragt nach Administratorrechten); alternativ nur für das eigene Konto. Auf der letzten Seite lässt sich das Programm **an die Taskleiste anheften**. Windows erlaubt Installern das Anheften nicht selbst – das Programm fragt deshalb beim ersten Start Windows, das seinerseits um Bestätigung bittet. Lässt Windows das nicht zu (Gruppenrichtlinie oder ohne Microsofts Freischaltung dieser Funktion für Desktop-Programme), zeigt das Programm, wie man es per Rechtsklick auf das Taskleistensymbol selbst anheftet; unter *Einstellungen → Desktop* lässt sich das jederzeit erneut versuchen.
 - Eigenes Programmfenster, das sich Größe und Position merkt; nur eine Instanz gleichzeitig.
 - Deutsche **Menüleiste** (Datei, Bearbeiten, Gehe zu, Ansicht, Fenster, Hilfe) mit Tastenkürzeln: `Strg/⌘+N` neuer Beitrag, `Strg/⌘+1…9` Bereiche, `Strg/⌘+F` Suche, `F5` aktualisieren, `Strg/⌘+Plus/Minus/0` Zoom, `⌘+,` Einstellungen (macOS).
 - **Systembenachrichtigungen** bei neuen Mitteilungen und Nachrichten, **Zähler im Dock/in der Taskleiste**.
@@ -183,6 +185,7 @@ src/
     misskey.ts    Misskey-API (MiAuth, Notes, Chats)
     lemmy.ts      Lemmy (/api/v3) und PieFed (/api/alpha)
     peertube.ts   PeerTube-REST-API (Videos, Kommentare, Upload)
+    nostr.ts      Nostr über Relays (nostr-tools): Notizen, Threads, Listen, NIP-17-Nachrichten
     registry.ts   wählt den passenden Adapter je Konto
     rss.ts        RSS/Atom/JSON-Feed-Parser, Autodiscovery, OPML
     merge.ts      chronologisches Zusammenführen mehrerer paginierter Feeds

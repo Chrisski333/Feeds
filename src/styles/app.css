@@ -908,6 +908,9 @@ img {
 .net-peertube {
   background: #f1680d;
 }
+.net-nostr {
+  background: linear-gradient(135deg, #a855f7, #6d28d9);
+}
 .net-fedi {
   background: #8b5cf6;
 }

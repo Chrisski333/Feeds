@@ -7,7 +7,8 @@ import { Lightbox } from './components/Lightbox';
 import { MiniPlayer } from './components/MiniPlayer';
 import { Toasts } from './components/ui';
 import { useSettings } from './state/settings';
-import { useUi } from './state/ui';
+import { toast, useUi } from './state/ui';
+import { TASKBAR_HINT } from './lib/taskbar';
 import { AccountFeedPage, HomePage } from './pages/Home';
 import { FeedsPage, MixEditorPage } from './pages/Feeds';
 import { InteractionsPage, ThreadPage } from './pages/Post';
@@ -114,6 +115,23 @@ function NativeIntegration() {
   // Report the first rendered screen to the shell (start-up self test in CI).
   useEffect(() => {
     native?.ready().catch(() => undefined);
+  }, []);
+
+  // Windows: the setup program's "an die Taskleiste anheften" option. Only
+  // the running app may ask Windows to pin it, so this happens on the first
+  // start after the installation (once per Windows user).
+  useEffect(() => {
+    if (native?.platform !== 'windows') return;
+    const bridge = native;
+    const timer = setTimeout(async () => {
+      try {
+        if (!(await bridge.taskbar.pending())) return;
+        if ((await bridge.taskbar.pin()) === 'unavailable') toast(TASKBAR_HINT);
+      } catch {
+        /* not essential */
+      }
+    }, 1500);
+    return () => clearTimeout(timer);
   }, []);
 
   useEffect(() => {

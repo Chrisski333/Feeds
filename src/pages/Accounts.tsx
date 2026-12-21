@@ -8,7 +8,8 @@ import { finishOAuth, loginWithToken, oauthLogin, normalizeInstance, detectSoftw
 import { finishMisskeyLogin, loginMisskey, misskeyAccountFromToken } from '../api/misskey';
 import { loginLemmy } from '../api/lemmy';
 import { loginPeerTube } from '../api/peertube';
-import { dropClient, networkLabel } from '../api/registry';
+import { DEFAULT_RELAYS, loginNostr, newKeyPair } from '../api/nostr';
+import { clientFor, dropClient, networkLabel } from '../api/registry';
 import { Icon } from '../icons/Icon';
 import { useAccounts } from '../state/accounts';
 import { useSettings } from '../state/settings';
@@ -116,7 +117,7 @@ export function AccountsPage() {
                 {
                   icon: 'login',
                   label: 'Erneut anmelden',
-                  onClick: () => navigate(`/accounts/add?network=${loginNetwork(a)}&handle=${encodeURIComponent(a.handle)}&server=${encodeURIComponent(a.protocol === 'atproto' ? (a.atproto?.service ?? '') : (a.activitypub?.instance ?? ''))}`),
+                  onClick: () => navigate(`/accounts/add?network=${loginNetwork(a)}&handle=${encodeURIComponent(a.handle)}&server=${encodeURIComponent(a.protocol === 'atproto' ? (a.atproto?.service ?? '') : a.protocol === 'nostr' ? (a.nostr?.relays.join(' ') ?? '') : (a.activitypub?.instance ?? ''))}`),
                 },
                 {
                   icon: 'logout',
@@ -215,11 +216,11 @@ export function AccountsPage() {
   );
 }
 
-export type Network = 'bluesky' | 'spark' | 'skylight' | 'mastodon' | 'pixelfed' | 'misskey' | 'lemmy' | 'peertube' | 'fediverse' | 'rss';
+export type Network = 'bluesky' | 'spark' | 'skylight' | 'mastodon' | 'pixelfed' | 'misskey' | 'lemmy' | 'peertube' | 'fediverse' | 'nostr' | 'rss';
 type OAuthNetwork = 'mastodon' | 'pixelfed' | 'fediverse';
 type PasswordNetwork = 'lemmy' | 'peertube';
 
-const POPULAR: Record<Exclude<Network, 'bluesky' | 'spark' | 'skylight' | 'rss'>, string[]> = {
+const POPULAR: Record<Exclude<Network, 'bluesky' | 'spark' | 'skylight' | 'nostr' | 'rss'>, string[]> = {
   mastodon: ['mastodon.social', 'chaos.social', 'norden.social', 'troet.cafe', 'mastodon.online', 'social.tchncs.de'],
   pixelfed: ['pixelfed.social', 'pixelfed.de', 'pixey.org', 'pxlmo.com'],
   misskey: ['misskey.io', 'misskey.design', 'mi.0px.io'],
@@ -238,6 +239,7 @@ export const NETWORKS: { id: Network; title: string; sub: string; icon: string; 
   { id: 'lemmy', title: 'Lemmy & PieFed', sub: 'Foren und Communities im Fediverse', icon: 'lemmy', cls: 'net-lemmy', group: 'fedi' },
   { id: 'peertube', title: 'PeerTube', sub: 'Videoplattform im Fediverse', icon: 'peertube', cls: 'net-peertube', group: 'fedi' },
   { id: 'fediverse', title: 'Weitere Fediverse-Server', sub: 'Akkoma, Pleroma, GoToSocial, Friendica, Sharkey, Iceshrimp …', icon: 'globe', cls: 'net-fedi', group: 'fedi' },
+  { id: 'nostr', title: 'Nostr', sub: 'Offenes Netz aus Relays – Anmeldung mit deinem Schlüssel', icon: 'nostr', cls: 'net-nostr', group: 'other' },
   { id: 'rss', title: 'RSS-Feeds', sub: 'Eigenes Konto für Blogs, Nachrichten, Podcasts – frei benennbar', icon: 'rss', cls: 'net-rss', group: 'other' },
 ];
 
@@ -245,6 +247,7 @@ export const NETWORKS: { id: Network; title: string; sub: string; icon: string; 
 function loginNetwork(a: Account): Network {
   const sw = a.software;
   if (a.protocol === 'atproto') return sw === 'spark' || sw === 'skylight' ? sw : 'bluesky';
+  if (a.protocol === 'nostr') return 'nostr';
   if (sw === 'lemmy' || sw === 'piefed') return 'lemmy';
   if (sw === 'pixelfed' || sw === 'misskey' || sw === 'peertube' || sw === 'mastodon') return sw;
   return 'fediverse';
@@ -275,7 +278,7 @@ export function AddAccountPage() {
           <div className="network-grid">{NETWORKS.filter((n) => n.group === 'at').map(card)}</div>
           <div className="section-title" style={{ textAlign: 'left', padding: '20px 0 8px' }}>Fediverse (ActivityPub)</div>
           <div className="network-grid">{NETWORKS.filter((n) => n.group === 'fedi').map(card)}</div>
-          <div className="section-title" style={{ textAlign: 'left', padding: '20px 0 8px' }}>Weitere Quellen</div>
+          <div className="section-title" style={{ textAlign: 'left', padding: '20px 0 8px' }}>Weitere Netzwerke und Quellen</div>
           <div className="network-grid">{NETWORKS.filter((n) => n.group === 'other').map(card)}</div>
         </div>
       )}
@@ -295,6 +298,7 @@ export function AddAccountPage() {
         />
       )}
       {network === 'misskey' && <MisskeyLogin initialInstance={server} />}
+      {network === 'nostr' && <NostrLogin initialRelays={server} />}
       {(network === 'lemmy' || network === 'peertube') && <PasswordLogin key={network} network={network} initialInstance={server} />}
     </>
   );
@@ -582,6 +586,108 @@ function MisskeyLogin({ initialInstance }: { initialInstance: string }) {
       {error ? <ErrorBox error={error} /> : null}
       <button className="btn primary block lg mt" disabled={busy || !instance}>
         {busy ? <Spinner small /> : <Icon name="login" />} {useToken ? 'Anmelden' : 'Weiter zur Anmeldung'}
+      </button>
+    </form>
+  );
+}
+
+function NostrLogin({ initialRelays }: { initialRelays: string }) {
+  const navigate = useNavigate();
+  const [key, setKey] = useState('');
+  const [relays, setRelays] = useState((initialRelays ? initialRelays.split(/\s+/) : DEFAULT_RELAYS).join('\n'));
+  const [created, setCreated] = useState<{ nsec: string; npub: string } | null>(null);
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const readOnly = /^\s*(nostr:)?(npub|nprofile)1/i.test(key);
+  return (
+    <form
+      className="pad"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        setError(null);
+        try {
+          const data = await loginNostr(key, relays.split(/[\s,]+/));
+          if (created && name.trim()) {
+            data.displayName = name.trim();
+          }
+          const acc = storeAccount(data);
+          // A new key has no profile yet: publish the chosen name.
+          if (created && name.trim()) await clientFor(acc).updateProfile({ displayName: name.trim() }).catch(() => undefined);
+          toast(readOnly ? `${acc.displayName} hinzugefügt (nur lesen)` : `Angemeldet als ${acc.displayName}`, 'success');
+          navigate('/');
+        } catch (err) {
+          setError(err);
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <LoginHeader
+        cls="net-nostr"
+        icon="nostr"
+        title="Mit Nostr verbinden"
+        note="Bei Nostr bist du dein Schlüssel. Er bleibt auf diesem Gerät; AUTEVICO Mediaverse Feeds signiert deine Beiträge selbst und sendet sie an deine Relays."
+      />
+      <div className="field">
+        <label htmlFor="nostr-key">Schlüssel</label>
+        <input
+          id="nostr-key"
+          className="input"
+          type="password"
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="nsec1… oder npub1…"
+          value={key}
+          onChange={(e) => setKey(e.target.value)}
+          required
+        />
+        <span className="hint">
+          {readOnly
+            ? 'Mit einem öffentlichen Schlüssel (npub) kannst du nur lesen. Zum Schreiben den privaten Schlüssel (nsec) verwenden.'
+            : 'Privater Schlüssel (nsec) zum Lesen und Schreiben oder öffentlicher Schlüssel (npub) nur zum Lesen.'}
+        </span>
+      </div>
+      {!created && (
+        <button
+          type="button"
+          className="btn sm ghost"
+          onClick={() => {
+            const k = newKeyPair();
+            setCreated({ nsec: k.nsec, npub: k.npub });
+            setKey(k.nsec);
+          }}
+        >
+          <Icon name="key" size={16} /> Neues Nostr-Konto (Schlüssel) erzeugen
+        </button>
+      )}
+      {created && (
+        <div className="card pad mt">
+          <div className="bold">Dein neuer privater Schlüssel</div>
+          <p className="small muted">
+            Speichere ihn jetzt sicher, z. B. in einem Passwort-Manager. Wer ihn kennt, kann in deinem Namen schreiben – und ohne ihn kommst du nie wieder an dieses Konto.
+          </p>
+          <code style={{ wordBreak: 'break-all', userSelect: 'all' }}>{created.nsec}</code>
+          <div className="row mt">
+            <button type="button" className="btn sm outline" onClick={() => navigator.clipboard.writeText(created.nsec).then(() => toast('Schlüssel kopiert', 'success'))}>
+              <Icon name="copy" size={16} /> Kopieren
+            </button>
+          </div>
+          <div className="field mt">
+            <label htmlFor="nostr-name">Anzeigename</label>
+            <input id="nostr-name" className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Wie sollen andere dich sehen?" />
+          </div>
+        </div>
+      )}
+      <div className="field mt">
+        <label htmlFor="nostr-relays">Relays</label>
+        <textarea id="nostr-relays" className="input" rows={4} spellCheck={false} value={relays} onChange={(e) => setRelays(e.target.value)} />
+        <span className="hint">Eine Adresse pro Zeile. Hast du bereits eine Relay-Liste veröffentlicht (NIP-65), wird sie bei der Anmeldung übernommen.</span>
+      </div>
+      {error ? <ErrorBox error={error} /> : null}
+      <button className="btn primary block lg mt" disabled={busy || !key.trim()}>
+        {busy ? <Spinner small /> : <Icon name="login" />} {readOnly ? 'Nur lesend hinzufügen' : 'Anmelden'}
       </button>
     </form>
   );

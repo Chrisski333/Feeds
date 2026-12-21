@@ -7,19 +7,22 @@ import { LemmyClient } from './lemmy';
 import { PeerTubeClient } from './peertube';
 import { SparkClient } from './spark';
 import { SkylightClient } from './skylight';
+import { NostrClient } from './nostr';
 import { useAccounts } from '../state/accounts';
 
 const clients = new Map<string, { client: NetworkClient; token: string }>();
 
 function tokenOf(a: Account): string {
+  if (a.protocol === 'nostr') return `${a.nostr?.secretKey ?? a.nostr?.pubkey}|${a.nostr?.relays.join(',')}|${a.nostr?.mediaServer ?? ''}`;
   return a.protocol === 'atproto' ? (a.atproto?.session.refreshJwt ?? '') : (a.activitypub?.accessToken ?? '');
 }
 
 /** API family: posts can only be answered within the same family. */
-export type ApiFamily = 'bsky' | 'spark' | 'mastodon' | 'misskey' | 'lemmy' | 'peertube';
+export type ApiFamily = 'bsky' | 'spark' | 'mastodon' | 'misskey' | 'lemmy' | 'peertube' | 'nostr';
 
 export function apiFamily(a: Pick<Account, 'protocol' | 'software'>): ApiFamily {
   if (a.protocol === 'atproto') return a.software === 'spark' ? 'spark' : 'bsky';
+  if (a.protocol === 'nostr') return 'nostr';
   if (a.software === 'misskey') return 'misskey';
   if (a.software === 'lemmy' || a.software === 'piefed') return 'lemmy';
   if (a.software === 'peertube') return 'peertube';
@@ -38,6 +41,8 @@ function create(account: Account): NetworkClient {
       return new LemmyClient(account);
     case 'peertube':
       return new PeerTubeClient(account);
+    case 'nostr':
+      return new NostrClient(account);
     default:
       return new MastodonClient(account);
   }
@@ -96,6 +101,7 @@ export function networkLabel(a: Pick<Account, 'software' | 'protocol'>): string 
     lemmy: 'Lemmy',
     piefed: 'PieFed',
     peertube: 'PeerTube',
+    nostr: 'Nostr',
   };
   return names[a.software] ?? (a.protocol === 'atproto' ? 'AT Protocol' : 'Fediverse');
 }

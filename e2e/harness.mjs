@@ -98,7 +98,7 @@ export function fakeShell() {
 
   const commands = {
     net_fetch: netFetch,
-    app_info: () => ({ version: '2.0.0', platform: 'linux', arch: 'x86_64', tauri: '2.13.1', webview: 'Chromium', mobile: false }),
+    app_info: () => ({ version: '3.0.0', platform: 'linux', arch: 'x86_64', tauri: '2.13.1', webview: 'Chromium', mobile: false }),
     update_status: () => ({ state: 'idle' }),
     update_check: () => ({ state: 'none' }),
     save_file: () => true,

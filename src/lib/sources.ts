@@ -2,7 +2,7 @@ import { useAccounts } from '../state/accounts';
 import { useRss } from '../state/rss';
 import type { Account } from '../api/types';
 
-export type Network = 'bluesky' | 'spark' | 'skylight' | 'mastodon' | 'pixelfed' | 'misskey' | 'lemmy' | 'peertube' | 'fedi' | 'rss';
+export type Network = 'bluesky' | 'spark' | 'skylight' | 'mastodon' | 'pixelfed' | 'misskey' | 'lemmy' | 'peertube' | 'nostr' | 'fedi' | 'rss';
 
 export interface SourceInfo {
   id: string;
@@ -16,6 +16,7 @@ export interface SourceInfo {
 
 export function networkOf(a: Pick<Account, 'software' | 'protocol'>): Network {
   if (a.protocol === 'atproto') return a.software === 'spark' ? 'spark' : a.software === 'skylight' ? 'skylight' : 'bluesky';
+  if (a.protocol === 'nostr') return 'nostr';
   if (a.software === 'pixelfed') return 'pixelfed';
   if (a.software === 'misskey') return 'misskey';
   if (a.software === 'lemmy' || a.software === 'piefed') return 'lemmy';
@@ -33,6 +34,7 @@ export const NETWORK_ICON: Record<Network, string> = {
   misskey: 'misskey',
   lemmy: 'lemmy',
   peertube: 'peertube',
+  nostr: 'nostr',
   fedi: 'globe',
   rss: 'rss',
 };

@@ -20,6 +20,7 @@ mod menu;
 mod net;
 mod oauth;
 mod platform;
+mod taskbar;
 mod updates;
 
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
@@ -108,6 +109,8 @@ pub fn run() {
             platform::save_file,
             platform::focus_window,
             platform::log_message,
+            taskbar::taskbar_pin_pending,
+            taskbar::taskbar_pin,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

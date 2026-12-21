@@ -4,7 +4,7 @@
  * data into these types, so the interface only ever deals with one model.
  */
 
-export type Protocol = 'atproto' | 'activitypub' | 'rss';
+export type Protocol = 'atproto' | 'activitypub' | 'nostr' | 'rss';
 
 /** Server software of an ActivityPub instance (detected via NodeInfo). */
 export type FediSoftware =
@@ -52,13 +52,25 @@ export interface ActivityPubCredentials {
   expiresAt?: number;
 }
 
+/** Nostr: keys and relays. There is no server; posts are signed locally. */
+export interface NostrCredentials {
+  /** Public key (hex) */
+  pubkey: string;
+  /** Secret key (hex); missing for read-only accounts added with an npub */
+  secretKey?: string;
+  /** Relays to read from and publish to (wss://…) */
+  relays: string[];
+  /** Blossom server for media uploads */
+  mediaServer?: string;
+}
+
 export interface Account {
   id: string; // local ID
-  protocol: 'atproto' | 'activitypub';
-  software: AtprotoSoftware | FediSoftware;
+  protocol: 'atproto' | 'activitypub' | 'nostr';
+  software: AtprotoSoftware | FediSoftware | 'nostr';
   /** Short server name for display (e.g. bsky.social, mastodon.social) */
   server: string;
-  userId: string; // DID or Mastodon account ID
+  userId: string; // DID, Mastodon account ID or Nostr public key (hex)
   handle: string; // without leading @; Fediverse handles include @instance
   displayName: string;
   avatar?: string;
@@ -67,6 +79,7 @@ export interface Account {
   addedAt: string;
   atproto?: AtprotoCredentials;
   activitypub?: ActivityPubCredentials;
+  nostr?: NostrCredentials;
   /** Instance limits (characters, media) */
   limits?: ComposeLimits;
 }

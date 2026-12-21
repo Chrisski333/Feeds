@@ -20,7 +20,7 @@
         "style-src": "'self' 'unsafe-inline'",
         "img-src": "* data: blob:",
         "media-src": "* data: blob:",
-        "connect-src": "'self' ipc: http://ipc.localhost https: http: data: blob:",
+        "connect-src": "'self' ipc: http://ipc.localhost https: http: wss: data: blob:",
         "worker-src": "'self' blob:",
         "frame-src": "https:",
         "font-src": "'self' data:",
@@ -52,10 +52,11 @@
       "nsis": {
         "languages": ["German"],
         "displayLanguageSelector": false,
-        "installMode": "currentUser",
+        "installMode": "both",
         "installerIcon": "icons/icon.ico",
         "headerImage": "icons/nsis-header.bmp",
-        "sidebarImage": "icons/nsis-sidebar.bmp"
+        "sidebarImage": "icons/nsis-sidebar.bmp",
+        "installerHooks": "windows/installer-hooks.nsh"
       }
     },
     "macOS": {

@@ -1,8 +1,8 @@
 {
   "name": "autevico-mediaverse-feeds",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "private": true,
-  "description": "AUTEVICO Mediaverse Feeds – one client for Bluesky (AT Protocol), Mastodon, Pixelfed and the Fediverse (ActivityPub) and RSS feeds, for Windows, macOS, Linux, Android and iOS/iPadOS.",
+  "description": "AUTEVICO Mediaverse Feeds – one client for Bluesky (AT Protocol), Mastodon, Pixelfed and the Fediverse (ActivityPub), Nostr and RSS feeds, for Windows, macOS, Linux, Android and iOS/iPadOS.",
   "license": "GPL-3.0-or-later",
   "author": {
     "name": "AUTEVICO"
@@ -26,10 +26,12 @@
     "icons": "node scripts/build-icons.mjs",
     "e2e": "node e2e/smoke.mjs",
     "launch-check": "node scripts/launch-check.mjs",
-    "e2e:video": "node e2e/video.mjs"
+    "e2e:video": "node e2e/video.mjs",
+    "e2e:nostr": "node e2e/nostr.mjs"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.13.0"
+    "@tauri-apps/api": "^2.13.0",
+    "nostr-tools": "^2.26.1"
   },
   "devDependencies": {
     "@atproto/api": "^0.34.2",

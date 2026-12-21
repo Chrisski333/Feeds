@@ -43,9 +43,9 @@ function text(n: UNotification, protocol: string): string {
         ? `hat die Collection „${n.collection?.name ?? ''}“ aktualisiert, in der du empfohlen wirst`
         : `hat dich in die Collection „${n.collection?.name ?? ''}“ aufgenommen`;
     case 'like':
-      return protocol === 'atproto' ? 'gefällt dein Beitrag' : 'hat deinen Beitrag favorisiert';
+      return protocol !== 'activitypub' ? 'gefällt dein Beitrag' : 'hat deinen Beitrag favorisiert';
     case 'repost':
-      return protocol === 'atproto' ? 'hat deinen Beitrag repostet' : 'hat deinen Beitrag geteilt';
+      return protocol !== 'activitypub' ? 'hat deinen Beitrag repostet' : 'hat deinen Beitrag geteilt';
     case 'follow':
       return 'folgt dir jetzt';
     case 'follow_request':

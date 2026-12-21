@@ -9,7 +9,7 @@
 #   * the native menu bar, badges, notifications and file dialogs
 [package]
 name = "autevico-mediaverse-feeds"
-version = "2.0.0"
+version = "3.0.0"
 description = "AUTEVICO Mediaverse Feeds"
 authors = ["AUTEVICO"]
 license = "GPL-3.0-or-later"
@@ -56,6 +56,12 @@ tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-window-state = "2"
+
+# Windows: the taskbar pinning API (Windows.UI.Shell.TaskbarManager), used
+# after the setup program's "an die Taskleiste anheften" option (src/taskbar.rs).
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["UI_Shell", "ApplicationModel", "Foundation"] }
+windows-future = "0.3"
 
 [profile.release]
 # Smaller, faster binaries for the release builds.

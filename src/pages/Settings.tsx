@@ -12,6 +12,7 @@ import { PageHeader, SettingRow, Switch, useConfirm } from '../components/ui';
 import { useUpdateStatus } from '../components/UpdateNotice';
 import { version as APP_VERSION } from '../../package.json';
 import { ICON_NAMES } from '../icons/iconset';
+import { TASKBAR_HINT } from '../lib/taskbar';
 
 export function SettingsPage() {
   useTitle('Einstellungen');
@@ -130,6 +131,13 @@ export function SettingsPage() {
           <SettingRow title="Systembenachrichtigungen" desc="Bei neuen Mitteilungen und Nachrichten, wenn das Fenster nicht im Vordergrund ist">
             <Switch checked={s.desktopNotifications} onChange={(v) => s.set({ desktopNotifications: v })} />
           </SettingRow>
+          {native?.platform === 'windows' && (
+            <SettingRow title="An Taskleiste anheften" desc="Windows fragt vor dem Anheften nach">
+              <button className="btn sm outline" onClick={pinToTaskbar}>
+                Anheften
+              </button>
+            </SettingRow>
+          )}
           <UpdateSettings />
         </>
       )}
@@ -284,4 +292,11 @@ function UpdateSettings() {
       </SettingRow>
     </>
   );
+}
+
+async function pinToTaskbar() {
+  if (!native) return;
+  const result = await native.taskbar.pin().catch(() => 'unavailable' as const);
+  if (result === 'pinned') toast('Das Programm ist an die Taskleiste angeheftet.');
+  else if (result === 'unavailable') toast(TASKBAR_HINT);
 }

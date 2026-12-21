@@ -85,6 +85,9 @@ async function bodyToBytes(body: BodyInit | null | undefined): Promise<{ bytes?:
 }
 
 /** The native capabilities available inside the app shell. */
+/** Outcome of a taskbar pin request. */
+export type TaskbarPinResult = 'pinned' | 'declined' | 'unavailable';
+
 export interface NativeBridge {
   /** `true` on Android and iOS/iPadOS. */
   mobile: boolean;
@@ -103,6 +106,13 @@ export interface NativeBridge {
   /** Tells the shell that the first screen has rendered (start-up self test). */
   ready(): Promise<void>;
   log(level: 'info' | 'warn' | 'error', message: string): void;
+  /** Windows taskbar pinning (see `src-tauri/src/taskbar.rs`). */
+  taskbar: {
+    /** The setup program asked for pinning and this user was not asked yet. */
+    pending(): Promise<boolean>;
+    /** Asks Windows to pin the app; Windows shows its own confirmation. */
+    pin(): Promise<TaskbarPinResult>;
+  };
   updates: {
     check(manual?: boolean): Promise<UpdateStatus>;
     status(): Promise<UpdateStatus>;
@@ -175,6 +185,11 @@ function createBridge(): NativeBridge {
     ready: () => invoke('app_ready'),
     log(level, message) {
       invoke('log_message', { level, message }).catch(() => undefined);
+    },
+
+    taskbar: {
+      pending: () => invoke<boolean>('taskbar_pin_pending'),
+      pin: () => invoke<TaskbarPinResult>('taskbar_pin'),
     },
 
     updates: {

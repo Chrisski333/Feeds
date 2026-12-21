@@ -182,7 +182,7 @@ function PostCardInner({ post, focus, threadBelow, threadAbove, showSource, hide
   // ---- Menus ----
   const repostMenu = (e: React.MouseEvent<HTMLElement>) => {
     const items: MenuItem[] = [
-      { icon: 'repost', label: post.viewer.reposted ? (post.protocol === 'atproto' ? 'Repost rückgängig' : 'Nicht mehr teilen') : post.protocol === 'atproto' ? 'Reposten' : 'Teilen (Boost)', onClick: () => toggleRepost(post) },
+      { icon: 'repost', label: post.viewer.reposted ? (post.protocol !== 'activitypub' ? 'Repost rückgängig' : 'Nicht mehr teilen') : post.protocol !== 'activitypub' ? 'Reposten' : 'Teilen (Boost)', onClick: () => toggleRepost(post) },
       { icon: 'quote', label: 'Zitieren', onClick: () => openComposer({ quote: post }), hidden: off('quote') || !features?.quotes },
       { icon: 'quote', label: 'Mit Link zitieren', onClick: () => openComposer({ quote: post }), hidden: off('quote') || !!features?.quotes || post.protocol === 'atproto' },
     ];
@@ -273,7 +273,7 @@ function PostCardInner({ post, focus, threadBelow, threadAbove, showSource, hide
               ...otherAccounts.map((a) => ({
                 icon: 'user-switch',
                 label: `@${a.handle}`,
-                onClick: () => navigate(`/post/${a.id}/${encodeURIComponent(post.protocol === 'atproto' ? post.id : (post.url ?? post.canonical))}`),
+                onClick: () => navigate(`/post/${a.id}/${encodeURIComponent(post.protocol !== 'activitypub' ? post.id : (post.url ?? post.canonical))}`),
               })),
             ]
           : []),
@@ -342,7 +342,7 @@ function PostCardInner({ post, focus, threadBelow, threadAbove, showSource, hide
           {post.title}
         </div>
       )}
-      {post.contentWarning && post.protocol === 'activitypub' ? (
+      {post.contentWarning && post.protocol !== 'atproto' ? (
         <div className="cw-box">
           <button
             className="cw-toggle"
@@ -485,7 +485,7 @@ function PostCardInner({ post, focus, threadBelow, threadAbove, showSource, hide
         <div className="post-context">
           <Icon name="repost" />
           <Link to={profilePath(accountId, post.repostedBy.handle)} onClick={(e) => e.stopPropagation()}>
-            <DisplayName name={post.repostedBy.displayName} emojis={post.repostedBy.emojis} /> {post.protocol === 'atproto' ? 'hat repostet' : 'hat geteilt'}
+            <DisplayName name={post.repostedBy.displayName} emojis={post.repostedBy.emojis} /> {post.protocol !== 'activitypub' ? 'hat repostet' : 'hat geteilt'}
           </Link>
         </div>
       )}
@@ -561,7 +561,7 @@ function PostCardInner({ post, focus, threadBelow, threadAbove, showSource, hide
           <div className="post-stats">
             {post.counts.reposts > 0 && (
               <Link to={`${postPath(post)}/reposts`}>
-                <strong>{compactNumber(post.counts.reposts)}</strong> {post.protocol === 'atproto' ? 'Reposts' : 'Boosts'}
+                <strong>{compactNumber(post.counts.reposts)}</strong> {post.protocol !== 'activitypub' ? 'Reposts' : 'Boosts'}
               </Link>
             )}
             {(post.counts.quotes ?? 0) > 0 && (
@@ -571,7 +571,7 @@ function PostCardInner({ post, focus, threadBelow, threadAbove, showSource, hide
             )}
             {post.counts.likes > 0 && (
               <Link to={`${postPath(post)}/likes`}>
-                <strong>{compactNumber(post.counts.likes)}</strong> {post.protocol === 'atproto' ? 'Likes' : 'Favoriten'}
+                <strong>{compactNumber(post.counts.likes)}</strong> {post.protocol !== 'activitypub' ? 'Likes' : 'Favoriten'}
               </Link>
             )}
           </div>

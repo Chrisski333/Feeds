@@ -152,6 +152,8 @@ export const ICONS: Record<string, string> = {
   misskey: '<path d="M4.5 17.5V8a1.6 1.6 0 0 1 2.9-.9L12 13.2l4.6-6.1a1.6 1.6 0 0 1 2.9.9v9.5"/><circle cx="12" cy="18.2" r="1.2" fill="currentColor" stroke="none"/>',
   lemmy: '<path d="M5 17.5c0-5.2 3.1-9 7-9s7 3.8 7 9"/><path d="M3.8 17.5h16.4"/><path d="M8.6 9.2 7 5.2M15.4 9.2 17 5.2"/><circle cx="9.6" cy="13.3" r=".9" fill="currentColor" stroke="none"/><circle cx="14.4" cy="13.3" r=".9" fill="currentColor" stroke="none"/><path d="M11 15.6h2"/>',
   peertube: '<path d="M6 4.5v6.8l5.4-3.4Z"/><path d="M6 12.7v6.8l5.4-3.4Z"/><path d="M12.6 8.6v6.8L18 12Z"/>',
+  // Nostr: three relays passing a signed note (the centre dot) between them
+  nostr: `<circle cx="12" cy="4.8" r="2"/><circle cx="5.2" cy="17.4" r="2"/><circle cx="18.8" cy="17.4" r="2"/><path d="M10.6 6.3 6.4 15.6M13.4 6.3l4.2 9.3M7.2 17.4h9.6"/><circle ${F} cx="12" cy="13.2" r="1.7"/>`,
   spark: '<path d="M13.2 3.5 6.5 13.2h4.8l-1 7.3 6.9-10h-4.9Z"/><path d="M19 4v2.6M17.7 5.3h2.6"/>',
   skylight: '<path d="M3.5 18.5h17"/><path d="M6.8 18.5a5.2 5.2 0 0 1 10.4 0"/><path d="M12 6.5v2.4M5.8 9.8l1.7 1.7M18.2 9.8l-1.7 1.7"/><path d="m10.8 14.6 2.6 1.6-2.6 1.6Z" fill="currentColor" stroke="none"/>',
   upvote: '<path d="M12 4.2 4.8 12H9v7.3a.7.7 0 0 0 .7.7h4.6a.7.7 0 0 0 .7-.7V12h4.2Z"/>',
