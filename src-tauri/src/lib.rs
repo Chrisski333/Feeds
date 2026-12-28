@@ -174,6 +174,11 @@ fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
                 platform::open_in_browser(&popup_app, url.as_str());
                 tauri::webview::NewWindowResponse::Deny
             });
+        // Paint the window in the page colour of the last start (light or
+        // dark theme) rather than white until the interface has rendered.
+        if let Some([r, g, b]) = platform::window_background(app) {
+            builder = builder.background_color(tauri::window::Color(r, g, b, 255));
+        }
         if let Ok(dir) = std::env::var(USER_DATA_ENV)
             && !dir.is_empty()
         {
@@ -183,6 +188,8 @@ fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
 
     let window = builder.build()?;
     log::info!("main window created ({})", window.label());
+    #[cfg(windows)]
+    platform::show_main_window_cloaked(&window);
     #[cfg(desktop)]
     platform::show_main_window_fallback(app);
     Ok(())

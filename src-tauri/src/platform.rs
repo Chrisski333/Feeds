@@ -109,13 +109,20 @@ pub fn arm_smoke_test_timeout(app: &AppHandle) {
     });
 }
 
-/// Called by the interface once its first screen has rendered. In self-test
-/// mode this ends the app successfully.
+/// Called by the interface once its first screen has rendered. Shows the
+/// main window and remembers the page colour (`background`, `[r, g, b]`) for
+/// the next start. In self-test mode this ends the app successfully.
 #[tauri::command]
-pub fn app_ready(app: AppHandle) {
+#[cfg_attr(mobile, allow(unused_variables))]
+pub fn app_ready(app: AppHandle, background: Option<[u8; 3]>) {
     log::info!("interface ready");
     #[cfg(desktop)]
-    show_main_window(&app);
+    {
+        if let Some(color) = background {
+            save_window_background(&app, color);
+        }
+        show_main_window(&app);
+    }
     if std::env::var_os(crate::SMOKE_TEST_ENV).is_some() {
         log::info!("self test passed");
         app.exit(0);
@@ -175,7 +182,81 @@ pub(crate) fn show_main_window(app: &AppHandle) {
     }
     if let Some(window) = crate::main_window(app) {
         let _ = window.show();
+        #[cfg(windows)]
+        set_cloaked(&window, false);
         let _ = window.set_focus();
+    }
+}
+
+/// Windows only: puts the still hidden main window on screen "cloaked", that
+/// is shown to the system but not drawn by the desktop compositor. WebView2
+/// does not paint while its window is hidden, so a window that is only shown
+/// once the interface is ready would still flash an empty frame with just the
+/// menu bar. Cloaked, the web view renders in the background and the window
+/// appears complete when [`show_main_window`] uncloaks it.
+#[cfg(windows)]
+pub(crate) fn show_main_window_cloaked(window: &tauri::WebviewWindow) {
+    set_cloaked(window, true);
+    let _ = window.show();
+}
+
+#[cfg(windows)]
+fn set_cloaked(window: &tauri::WebviewWindow, cloaked: bool) {
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+    let Ok(hwnd) = window.hwnd() else {
+        return;
+    };
+    let value: i32 = cloaked.into();
+    // SAFETY: `hwnd` is the live main window; the attribute value is a BOOL
+    // (4 bytes) that outlives the call.
+    let result = unsafe {
+        DwmSetWindowAttribute(
+            hwnd.0 as _,
+            DWMWA_CLOAK as u32,
+            (&value as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        )
+    };
+    if result != 0 {
+        log::warn!("could not change the cloaking of the main window: {result:#x}");
+    }
+}
+
+/// File in the app's configuration folder holding the last page colour.
+#[cfg(desktop)]
+fn window_background_file(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.path()
+        .app_config_dir()
+        .ok()
+        .map(|dir| dir.join("window-background"))
+}
+
+/// The page colour of the last start as `[r, g, b]`, used to paint the main
+/// window before the interface has rendered (light or dark theme).
+#[cfg(desktop)]
+pub(crate) fn window_background(app: &AppHandle) -> Option<[u8; 3]> {
+    let text = std::fs::read_to_string(window_background_file(app)?).ok()?;
+    let hex = text.trim().strip_prefix('#')?;
+    let value = u32::from_str_radix(hex, 16)
+        .ok()
+        .filter(|_| hex.len() == 6)?;
+    Some([(value >> 16) as u8, (value >> 8) as u8, value as u8])
+}
+
+#[cfg(desktop)]
+fn save_window_background(app: &AppHandle, [r, g, b]: [u8; 3]) {
+    let Some(file) = window_background_file(app) else {
+        return;
+    };
+    let text = format!("#{r:02x}{g:02x}{b:02x}");
+    if std::fs::read_to_string(&file).is_ok_and(|old| old.trim() == text) {
+        return;
+    }
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(err) = std::fs::write(&file, text) {
+        log::warn!("could not save the window colour: {err}");
     }
 }
 

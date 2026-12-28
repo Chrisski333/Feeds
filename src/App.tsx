@@ -103,6 +103,13 @@ function useShortcuts() {
  * App shell integration: menu commands, unread badge on the app icon and
  * system notifications. Renders nothing.
  */
+/** The page background as [r, g, b]; the shell paints new windows in it. */
+function pageBackground(): [number, number, number] | undefined {
+  const m = getComputedStyle(document.body).backgroundColor.match(/\d+(\.\d+)?/g);
+  if (!m || m.length < 3 || (m.length > 3 && Number(m[3]) === 0)) return undefined;
+  return [Number(m[0]), Number(m[1]), Number(m[2])].map((v) => Math.round(v)) as [number, number, number];
+}
+
 function NativeIntegration() {
   const navigate = useNavigate();
   const openComposer = useUi((s) => s.openComposer);
@@ -112,9 +119,22 @@ function NativeIntegration() {
   const prev = useRef({ notifications: 0, messages: 0 });
 
   // Report the first rendered screen to the shell: it shows the window, which
-  // starts hidden, and ends the start-up self test in CI.
+  // starts hidden, and ends the start-up self test in CI. Waiting two frames
+  // makes sure the screen has actually been painted; the timer covers web
+  // views that do not run animation frames while their window is hidden.
   useEffect(() => {
-    native?.ready().catch(() => undefined);
+    let done = false;
+    const report = () => {
+      if (done) return;
+      done = true;
+      native?.ready(pageBackground()).catch(() => undefined);
+    };
+    const frame = requestAnimationFrame(() => requestAnimationFrame(report));
+    const timer = setTimeout(report, 250);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
   }, []);
 
   useEffect(() => {

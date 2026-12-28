@@ -100,8 +100,11 @@ export interface NativeBridge {
   /** Asks for a location and saves `data`; `false` if cancelled. */
   saveFile(name: string, data: Uint8Array | ArrayBuffer): Promise<boolean>;
   focus(): Promise<void>;
-  /** Tells the shell that the first screen has rendered (start-up self test). */
-  ready(): Promise<void>;
+  /**
+   * Tells the shell that the first screen has rendered (shows the window and
+   * ends the start-up self test); `background` is the page colour as [r, g, b].
+   */
+  ready(background?: [number, number, number]): Promise<void>;
   log(level: 'info' | 'warn' | 'error', message: string): void;
   updates: {
     check(manual?: boolean): Promise<UpdateStatus>;
@@ -172,7 +175,7 @@ function createBridge(): NativeBridge {
     saveFile: (name, data) =>
       invoke<boolean>('save_file', data instanceof Uint8Array ? data : new Uint8Array(data), { headers: { 'x-file-name': encodeURIComponent(name) } }),
     focus: () => invoke('focus_window'),
-    ready: () => invoke('app_ready'),
+    ready: (background) => invoke('app_ready', { background: background ?? null }),
     log(level, message) {
       invoke('log_message', { level, message }).catch(() => undefined);
     },

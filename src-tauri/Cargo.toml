@@ -57,6 +57,11 @@ tauri-plugin-process = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-window-state = "2"
 
+# Windows: DWM cloaking keeps the main window invisible while the web view
+# renders its first screen (see `platform::show_main_window_cloaked`).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Dwm"] }
+
 [profile.release]
 # Smaller, faster binaries for the release builds.
 codegen-units = 1
