@@ -3844,3 +3844,36 @@ img {
     width: 100vw !important;
   }
 }
+
+/* Nostr sign-in with a signer app (NIP-46) */
+.mb {
+  margin-bottom: 12px;
+}
+.divider-text {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.divider-text::before,
+.divider-text::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+.nostr-qr {
+  width: min(240px, 70vw);
+  margin: 12px auto;
+  padding: 8px;
+  background: #fff;
+  border-radius: 12px;
+}
+.nostr-qr svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.card.center {
+  text-align: center;
+}

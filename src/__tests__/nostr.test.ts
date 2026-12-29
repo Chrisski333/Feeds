@@ -136,7 +136,7 @@ describe('Nostr: Beiträge', () => {
   it('Nur-Lesen-Konten können nicht signieren', () => {
     const ro = new NostrClient({ ...account, nostr: { pubkey: PK, relays: [] } });
     expect(ro.features.directMessages).toBe('none');
-    expect(() => (ro as any).key).toThrow(/nur zum Lesen/);
+    expect(() => (ro as any).signer).toThrow(/nur zum Lesen/);
   });
 
   it('zeigt Bilder (NIP-68), Videos (NIP-71) und Artikel (NIP-23)', () => {

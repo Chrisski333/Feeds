@@ -56,8 +56,14 @@ export interface ActivityPubCredentials {
 export interface NostrCredentials {
   /** Public key (hex) */
   pubkey: string;
-  /** Secret key (hex); missing for read-only accounts added with an npub */
+  /** Secret key (hex); missing for read-only accounts and remote-signer accounts */
   secretKey?: string;
+  /**
+   * Remote signer (NIP-46, "bunker"): the secret key stays in the signer app
+   * and the app asks it to sign and encrypt. `clientSecretKey` (hex) is the
+   * app's own key for talking to the signer, not the user's key.
+   */
+  bunker?: { pubkey: string; relays: string[]; clientSecretKey: string };
   /** Relays to read from and publish to (wss://…) */
   relays: string[];
   /** Blossom server for media uploads */

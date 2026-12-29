@@ -8,7 +8,9 @@ import { finishOAuth, loginWithToken, oauthLogin, normalizeInstance, detectSoftw
 import { finishMisskeyLogin, loginMisskey, misskeyAccountFromToken } from '../api/misskey';
 import { loginLemmy } from '../api/lemmy';
 import { loginPeerTube } from '../api/peertube';
-import { DEFAULT_RELAYS, loginNostr, newKeyPair } from '../api/nostr';
+import { DEFAULT_RELAYS, loginNostr, loginNostrBunker, newKeyPair, nostrAccount, openSignerAuth, nostrPool } from '../api/nostr';
+import { startNostrConnect } from '../api/nostr-signer';
+import qrcode from 'qrcode-generator';
 import { clientFor, dropClient, networkLabel } from '../api/registry';
 import { Icon } from '../icons/Icon';
 import { useAccounts } from '../state/accounts';
@@ -16,6 +18,7 @@ import { useSettings } from '../state/settings';
 import { errorMessage, toast } from '../state/ui';
 import { uid, nextColor, SOURCE_COLORS } from '../lib/id';
 import { networkOf } from '../lib/sources';
+import { native } from '../lib/native';
 import { CreateRssAccount, RssAccountSettingsDialog, rssAccountPath } from './Rss';
 import { feedsOf, useRss } from '../state/rss';
 import { profilePath } from '../lib/routes';
@@ -591,7 +594,135 @@ function MisskeyLogin({ initialInstance }: { initialInstance: string }) {
   );
 }
 
+/** Choice between signing with the key in the app and a signer app (NIP-46). */
+function NostrModeChips({ mode, setMode }: { mode: 'key' | 'bunker'; setMode: (m: 'key' | 'bunker') => void }) {
+  return (
+    <div className="chips mb" role="tablist" aria-label="Anmeldeart">
+      <button type="button" role="tab" aria-selected={mode === 'key'} className={`chip${mode === 'key' ? ' active' : ''}`} onClick={() => setMode('key')}>
+        <Icon name="key" size={16} /> Schlüssel
+      </button>
+      <button type="button" role="tab" aria-selected={mode === 'bunker'} className={`chip${mode === 'bunker' ? ' active' : ''}`} onClick={() => setMode('bunker')}>
+        <Icon name="lock" size={16} /> Signier-App (Bunker)
+      </button>
+    </div>
+  );
+}
+
 function NostrLogin({ initialRelays }: { initialRelays: string }) {
+  const [mode, setMode] = useState<'key' | 'bunker'>('key');
+  return mode === 'key' ? <NostrKeyLogin initialRelays={initialRelays} mode={mode} setMode={setMode} /> : <NostrBunkerLogin initialRelays={initialRelays} mode={mode} setMode={setMode} />;
+}
+
+function NostrBunkerLogin({ initialRelays, mode, setMode }: { initialRelays: string; mode: 'key' | 'bunker'; setMode: (m: 'key' | 'bunker') => void }) {
+  const navigate = useNavigate();
+  const [input, setInput] = useState('');
+  const [relays] = useState(initialRelays ? initialRelays.split(/\s+/) : []);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [connect, setConnect] = useState<{ uri: string; svg: string } | null>(null);
+  const abort = useRef<AbortController | null>(null);
+  useEffect(() => () => abort.current?.abort(), []);
+
+  const finish = (data: Omit<Account, 'id' | 'color' | 'addedAt'>) => {
+    const acc = storeAccount(data);
+    toast(`Angemeldet als ${acc.displayName} (über Signier-App)`, 'success');
+    navigate('/');
+  };
+
+  // App-initiated connection (nostrconnect://): show a link and QR code and
+  // wait until the signer app accepts it.
+  const showConnect = async () => {
+    abort.current?.abort();
+    const ctrl = new AbortController();
+    abort.current = ctrl;
+    setError(null);
+    const { uri, wait } = startNostrConnect(nostrPool(), openSignerAuth);
+    const qr = qrcode(0, 'M');
+    qr.addData(uri);
+    qr.make();
+    setConnect({ uri, svg: qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true }) });
+    try {
+      const { pubkey, bunker } = await wait(ctrl.signal);
+      finish(await nostrAccount(pubkey, relays, { bunker }));
+    } catch (err) {
+      if (!ctrl.signal.aborted) setError(err);
+    }
+  };
+
+  return (
+    <form
+      className="pad"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        setError(null);
+        try {
+          finish(await loginNostrBunker(input, relays));
+        } catch (err) {
+          setError(err);
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <LoginHeader
+        cls="net-nostr"
+        icon="nostr"
+        title="Mit Nostr verbinden"
+        note="Mit einer Signier-App (z. B. Amber oder nsec.app) bleibt dein privater Schlüssel dort. AUTEVICO Mediaverse Feeds bittet die App um jede Signatur (NIP-46)."
+      />
+      <NostrModeChips mode={mode} setMode={setMode} />
+      <div className="field">
+        <label htmlFor="nostr-bunker">Bunker-Link oder Adresse</label>
+        <input
+          id="nostr-bunker"
+          className="input"
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="bunker://… oder name@anbieter"
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+        />
+        <span className="hint">Den Bunker-Link zeigt deine Signier-App unter „Verbindungen“ oder „Apps“ an. Eventuell musst du die Verbindung dort bestätigen.</span>
+      </div>
+      <button className="btn primary block lg" disabled={busy || !input.trim()}>
+        {busy ? <Spinner small /> : <Icon name="login" />} Mit Signier-App verbinden
+      </button>
+      <div className="divider-text mt">oder</div>
+      {!connect ? (
+        <button type="button" className="btn outline block mt" onClick={showConnect}>
+          <Icon name="link" size={16} /> Verbindungscode für die Signier-App anzeigen
+        </button>
+      ) : (
+        <div className="card pad mt center">
+          <p className="small">Scanne den Code mit deiner Signier-App oder öffne den Link auf diesem Gerät. Die Anmeldung geht weiter, sobald die App die Verbindung bestätigt.</p>
+          <div className="nostr-qr" role="img" aria-label="QR-Code für die Signier-App" dangerouslySetInnerHTML={{ __html: connect.svg }} />
+          <code className="small" style={{ wordBreak: 'break-all', userSelect: 'all', display: 'block' }}>
+            {connect.uri}
+          </code>
+          <div className="row mt" style={{ justifyContent: 'center' }}>
+            <button type="button" className="btn sm outline" onClick={() => navigator.clipboard.writeText(connect.uri).then(() => toast('Link kopiert', 'success'))}>
+              <Icon name="copy" size={16} /> Kopieren
+            </button>
+            <button
+              type="button"
+              className="btn sm outline"
+              onClick={() => (native ? native.openExternal(connect.uri).catch(() => undefined) : (window.location.href = connect.uri))}
+            >
+              <Icon name="external" size={16} /> In Signier-App öffnen
+            </button>
+          </div>
+          <div className="row small muted mt" style={{ justifyContent: 'center' }}>
+            <Spinner small /> Warte auf die Signier-App …
+          </div>
+        </div>
+      )}
+      {error ? <ErrorBox error={error} /> : null}
+    </form>
+  );
+}
+
+function NostrKeyLogin({ initialRelays, mode, setMode }: { initialRelays: string; mode: 'key' | 'bunker'; setMode: (m: 'key' | 'bunker') => void }) {
   const navigate = useNavigate();
   const [key, setKey] = useState('');
   const [relays, setRelays] = useState((initialRelays ? initialRelays.split(/\s+/) : DEFAULT_RELAYS).join('\n'));
@@ -632,6 +763,7 @@ function NostrLogin({ initialRelays }: { initialRelays: string }) {
         title="Mit Nostr verbinden"
         note="Bei Nostr bist du dein Schlüssel. Er bleibt auf diesem Gerät; AUTEVICO Mediaverse Feeds signiert deine Beiträge selbst und sendet sie an deine Relays."
       />
+      <NostrModeChips mode={mode} setMode={setMode} />
       <div className="field">
         <label htmlFor="nostr-key">Schlüssel</label>
         <input

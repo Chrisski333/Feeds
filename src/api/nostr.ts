@@ -18,15 +18,15 @@
  * - NIP-17 private direct messages (gift-wrapped, NIP-44 encrypted) and
  *   reading and answering older NIP-04 messages (kind 4)
  * - NIP-05 addresses, NIP-49 password-protected keys (ncryptsec) at sign-in
+ * - NIP-46 remote signers ("bunker"): the key stays in a signer app
  * - Blossom (BUD-02) media uploads
- * Accounts added with only a public key (npub) are read-only.
+ * Accounts added with only a public key (npub) are read-only. Signing and
+ * encryption go through `nostr-signer.ts` (key in the app or remote signer).
  */
 import { SimplePool } from 'nostr-tools/pool';
-import { finalizeEvent, getPublicKey, generateSecretKey, type Event, type EventTemplate } from 'nostr-tools/pure';
+import { getPublicKey, generateSecretKey, type Event, type EventTemplate } from 'nostr-tools/pure';
 import type { Filter } from 'nostr-tools/filter';
-import * as nip04 from 'nostr-tools/nip04';
 import * as nip10 from 'nostr-tools/nip10';
-import * as nip17 from 'nostr-tools/nip17';
 import * as nip19 from 'nostr-tools/nip19';
 import * as nip49 from 'nostr-tools/nip49';
 import * as nip57 from 'nostr-tools/nip57';
@@ -55,6 +55,8 @@ import type {
 import { imetaOf, mediaFrom, mediaType, parseContent, shortNpub, tagsForText } from './nostr-content';
 import { detectEmbed } from '../lib/embeds';
 import { matchMutedWord, type MutedWordRule } from '../lib/mutedWords';
+import { native } from '../lib/native';
+import { connectBunker, giftWrapMessage, LocalSigner, RemoteSigner, unwrapMessage, type NostrSigner, type Rumor } from './nostr-signer';
 
 /** Relays used when an account has none of its own. */
 export const DEFAULT_RELAYS = ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.primal.net', 'wss://relay.nostr.band'];
@@ -79,7 +81,7 @@ const PAGE_SIZE = 40;
 
 /** One pool (WebSocket connections) for all Nostr accounts. */
 let sharedPool: SimplePool | undefined;
-function pool(): SimplePool {
+export function nostrPool(): SimplePool {
   sharedPool ??= new SimplePool({ enablePing: true, enableReconnect: true });
   return sharedPool;
 }
@@ -194,12 +196,34 @@ function newest(events: Event[]): Event | undefined {
  */
 export async function loginNostr(key: string, relayInput: string[], password?: string): Promise<Omit<Account, 'id' | 'color' | 'addedAt'>> {
   const { pubkey, secretKey } = parseKey(key, password);
+  return nostrAccount(pubkey, relayInput, { secretKey });
+}
+
+/** Opens the page on which a remote signer asks the user to approve the app. */
+export function openSignerAuth(url: string) {
+  if (!/^https:\/\//.test(url)) return;
+  if (native) native.openExternal(url).catch(() => undefined);
+  else window.open(url, '_blank', 'noopener');
+}
+
+/** Signs in through a remote signer (NIP-46) with a `bunker://` link or NIP-05 address. */
+export async function loginNostrBunker(input: string, relayInput: string[]): Promise<Omit<Account, 'id' | 'color' | 'addedAt'>> {
+  const { pubkey, bunker } = await connectBunker(input, nostrPool(), openSignerAuth);
+  return nostrAccount(pubkey, relayInput, { bunker });
+}
+
+/** Account data for a public key: profile and relay list are looked up on the relays. */
+export async function nostrAccount(
+  pubkey: string,
+  relayInput: string[],
+  signing: Pick<NonNullable<Account['nostr']>, 'secretKey' | 'bunker'>,
+): Promise<Omit<Account, 'id' | 'color' | 'addedAt'>> {
   let relays = relayInput.map(normalizeRelay).filter((r): r is string => !!r);
   if (!relays.length) relays = [...DEFAULT_RELAYS];
   const lookup = [...new Set([...relays, ...DEFAULT_RELAYS])];
   const [metaEvents, relayEvents] = await Promise.all([
-    pool().querySync(lookup, { kinds: [0], authors: [pubkey], limit: 5 }, { maxWait: MAX_WAIT }),
-    pool().querySync(lookup, { kinds: [10002], authors: [pubkey], limit: 5 }, { maxWait: MAX_WAIT }),
+    nostrPool().querySync(lookup, { kinds: [0], authors: [pubkey], limit: 5 }, { maxWait: MAX_WAIT }),
+    nostrPool().querySync(lookup, { kinds: [10002], authors: [pubkey], limit: 5 }, { maxWait: MAX_WAIT }),
   ]);
   const own = newest(relayEvents)
     ?.tags.filter((t) => t[0] === 'r' && t[1])
@@ -215,7 +239,7 @@ export async function loginNostr(key: string, relayInput: string[], password?: s
     handle: meta.nip05?.replace(/^_@/, '') || shortNpub(pubkey),
     displayName: meta.display_name || meta.displayName || meta.name || shortNpub(pubkey),
     avatar: meta.picture || undefined,
-    nostr: { pubkey, secretKey, relays, mediaServer: DEFAULT_MEDIA_SERVER },
+    nostr: { pubkey, ...signing, relays, mediaServer: DEFAULT_MEDIA_SERVER },
     limits: { maxChars: 10000, maxMedia: 8, maxPollOptions: 10, supportsQuotes: true, supportsEdit: false },
   };
 }
@@ -277,15 +301,6 @@ interface Stats {
   reposted?: string;
 }
 
-interface Rumor {
-  id: string;
-  pubkey: string;
-  created_at: number;
-  kind: number;
-  content: string;
-  tags: string[][];
-}
-
 /** The user's mute list (NIP-51 kind 10000), split by entry type. */
 interface MuteState {
   people: Set<string>;
@@ -320,7 +335,10 @@ function firstTag(ev: { tags: string[][] }, name: string): string | undefined {
 export class NostrClient implements NetworkClient {
   readonly features: ClientFeatures;
   private readonly pubkey: string;
-  private readonly secret?: Uint8Array;
+  /** Signs and encrypts; missing for read-only accounts. */
+  private readonly signerImpl?: NostrSigner;
+  /** Opened private messages by gift-wrap / event ID (null: not readable). */
+  private opened = new Map<string, Rumor | null>();
   private readonly relays: string[];
   private readonly mediaServer: string;
 
@@ -334,23 +352,25 @@ export class NostrClient implements NetworkClient {
   constructor(public readonly account: Account) {
     const cred = account.nostr!;
     this.pubkey = cred.pubkey;
-    this.secret = cred.secretKey ? hexToBytes(cred.secretKey) : undefined;
+    if (cred.secretKey) this.signerImpl = new LocalSigner(hexToBytes(cred.secretKey));
+    else if (cred.bunker) this.signerImpl = new RemoteSigner(cred.bunker, nostrPool(), openSignerAuth);
+    const canSign = !!this.signerImpl;
     this.relays = cred.relays.length ? cred.relays : DEFAULT_RELAYS;
     this.mediaServer = (cred.mediaServer || DEFAULT_MEDIA_SERVER).replace(/\/+$/, '');
     this.features = {
       visibility: false,
       contentWarning: true,
       selfLabels: false,
-      polls: !!this.secret,
+      polls: canSign,
       quotes: true,
       edit: false,
       bookmarks: true,
       threadgate: false,
       customFeeds: false,
-      hashtagsFollow: !!this.secret,
+      hashtagsFollow: canSign,
       translation: false,
       scheduled: false,
-      directMessages: this.secret ? 'chat' : 'none',
+      directMessages: canSign ? 'chat' : 'none',
       reposts: true,
       votes: false,
       titleRequired: false,
@@ -366,15 +386,21 @@ export class NostrClient implements NetworkClient {
   }
 
   /** Read-only accounts cannot sign. */
-  private get key(): Uint8Array {
-    if (!this.secret) throw new Error('Dieses Nostr-Konto ist nur zum Lesen angemeldet (öffentlicher Schlüssel). Melde dich mit dem privaten Schlüssel (nsec) an, um zu schreiben.');
-    return this.secret;
+  private get signer(): NostrSigner {
+    if (!this.signerImpl) {
+      throw new Error('Dieses Nostr-Konto ist nur zum Lesen angemeldet (öffentlicher Schlüssel). Melde dich mit dem privaten Schlüssel (nsec) oder einer Signier-App an, um zu schreiben.');
+    }
+    return this.signerImpl;
+  }
+
+  private get canSign(): boolean {
+    return !!this.signerImpl;
   }
 
   // ---------------- Relays ----------------
 
   private async query(filter: Filter, relays = this.relays, maxWait = MAX_WAIT): Promise<Event[]> {
-    const list = await pool().querySync(relays, filter, { maxWait });
+    const list = await nostrPool().querySync(relays, filter, { maxWait });
     const seen = new Set<string>();
     const out: Event[] = [];
     for (const ev of list) {
@@ -399,8 +425,8 @@ export class NostrClient implements NetworkClient {
   }
 
   private async publishEvent(template: Omit<EventTemplate, 'created_at'>, relays = this.relays): Promise<Event> {
-    const ev = finalizeEvent({ ...template, created_at: now() }, this.key);
-    const results = await Promise.allSettled(pool().publish(relays, ev, { maxWait: 8000 }));
+    const ev = await this.signer.signEvent({ ...template, created_at: now() });
+    const results = await Promise.allSettled(nostrPool().publish(relays, ev, { maxWait: 8000 }));
     if (!results.some((r) => r.status === 'fulfilled')) {
       const reason = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')?.reason;
       throw new Error(`Kein Relay hat den Beitrag angenommen${reason ? `: ${reason}` : ''}.`);
@@ -454,7 +480,7 @@ export class NostrClient implements NetworkClient {
   private async loadViewer(): Promise<ViewerState> {
     const [mutes, bookmarks, pins] = await Promise.all([
       this.muteState(),
-      this.secret ? this.ownList(10003).catch(() => undefined) : Promise.resolve(undefined),
+      this.canSign ? this.ownList(10003).catch(() => undefined) : Promise.resolve(undefined),
       this.ownList(10001).catch(() => undefined),
     ]);
     this.viewer = { mutes, bookmarks: new Set(tagValues(bookmarks, 'e')), pins: new Set(tagValues(pins, 'e')) };
@@ -1030,7 +1056,7 @@ export class NostrClient implements NetworkClient {
     const endpoint = await nip57.getZapEndpoint(metaEvent);
     if (!endpoint) throw new Error('Die Lightning-Adresse dieser Person nimmt keine Zaps an.');
     const msats = Math.round(sats * 1000);
-    const request = finalizeEvent(nip57.makeZapRequest({ event: target, amount: msats, comment, relays: this.relays.slice(0, 4) }), this.key);
+    const request = await this.signer.signEvent(nip57.makeZapRequest({ event: target, amount: msats, comment, relays: this.relays.slice(0, 4) }));
     const url = `${endpoint}${endpoint.includes('?') ? '&' : '?'}amount=${msats}&nostr=${encodeURIComponent(JSON.stringify(request))}`;
     const res = await fetch(url);
     const data = (await res.json().catch(() => ({}))) as { pr?: string; reason?: string };
@@ -1044,19 +1070,16 @@ export class NostrClient implements NetworkClient {
   private async upload(file: File): Promise<{ url: string; sha256: string; type: string; size: number }> {
     const bytes = new Uint8Array(await file.arrayBuffer());
     const hash = bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
-    const auth = finalizeEvent(
-      {
-        kind: 24242,
-        created_at: now(),
-        content: `Upload ${file.name}`,
-        tags: [
-          ['t', 'upload'],
-          ['x', hash],
-          ['expiration', String(now() + 600)],
-        ],
-      },
-      this.key,
-    );
+    const auth = await this.signer.signEvent({
+      kind: 24242,
+      created_at: now(),
+      content: `Upload ${file.name}`,
+      tags: [
+        ['t', 'upload'],
+        ['x', hash],
+        ['expiration', String(now() + 600)],
+      ],
+    });
     const res = await fetch(`${this.mediaServer}/upload`, {
       method: 'PUT',
       headers: { Authorization: `Nostr ${btoa(JSON.stringify(auth))}`, 'Content-Type': file.type || 'application/octet-stream' },
@@ -1441,34 +1464,41 @@ export class NostrClient implements NetworkClient {
   // ---------------- Direct messages (NIP-17) ----------------
 
   private async loadDms(force = false): Promise<Rumor[]> {
-    if (!this.secret) throw new NotSupportedError('Direktnachrichten mit einem Nur-Lesen-Konto');
+    if (!this.canSign) throw new NotSupportedError('Direktnachrichten mit einem Nur-Lesen-Konto');
     if (this.dms && !force && Date.now() - this.dms.at < 30_000) return this.dms.rumors;
+    const signer = this.signer;
+    // With a remote signer every message costs two round trips to the signer
+    // app, so fewer older messages are loaded.
+    const limit = signer.remote ? 150 : 500;
     const [wraps, legacyIn, legacyOut] = await Promise.all([
-      this.query({ kinds: [1059], '#p': [this.pubkey], limit: 500 }),
-      this.query({ kinds: [4], '#p': [this.pubkey], limit: 300 }).catch(() => []),
-      this.query({ kinds: [4], authors: [this.pubkey], limit: 300 }).catch(() => []),
+      this.query({ kinds: [1059], '#p': [this.pubkey], limit }),
+      this.query({ kinds: [4], '#p': [this.pubkey], limit: limit / 2 }).catch(() => []),
+      this.query({ kinds: [4], authors: [this.pubkey], limit: limit / 2 }).catch(() => []),
     ]);
-    const known = new Map((this.dms?.rumors ?? []).map((r) => [r.id, r]));
-    for (const w of wraps) {
+    const open = async (ev: Event): Promise<Rumor | null> => {
       try {
-        const r = nip17.unwrapEvent(w, this.secret) as Rumor;
-        if (r.kind === 14 || r.kind === 15) known.set(r.id, r);
+        if (ev.kind === 1059) {
+          const r = await unwrapMessage(signer, ev);
+          return r && (r.kind === 14 || r.kind === 15) ? r : null;
+        }
+        // Older direct messages (NIP-04, kind 4), still sent by many apps.
+        const other = ev.pubkey === this.pubkey ? tagValues(ev, 'p')[0] : ev.pubkey;
+        if (!other || !HEX64.test(other)) return null;
+        const content = await signer.nip04Decrypt(other, ev.content);
+        return { id: ev.id, pubkey: ev.pubkey, created_at: ev.created_at, kind: 4, content, tags: [['p', ev.pubkey === this.pubkey ? other : this.pubkey]] };
       } catch {
-        /* not for us or damaged */
+        return null; // not for us, damaged, or the signer refused
       }
+    };
+    // Only messages not opened before; a few at a time.
+    const todo = [...wraps, ...legacyIn, ...legacyOut].filter((ev) => !this.opened.has(ev.id));
+    for (let i = 0; i < todo.length; i += 8) {
+      const chunk = todo.slice(i, i + 8);
+      const results = await Promise.all(chunk.map(open));
+      chunk.forEach((ev, k) => this.opened.set(ev.id, results[k]));
     }
-    // Older direct messages (NIP-04, kind 4), still sent by many apps.
-    for (const ev of [...legacyIn, ...legacyOut]) {
-      if (known.has(ev.id)) continue;
-      const other = ev.pubkey === this.pubkey ? tagValues(ev, 'p')[0] : ev.pubkey;
-      if (!other || !HEX64.test(other)) continue;
-      try {
-        const content = nip04.decrypt(this.secret, other, ev.content);
-        known.set(ev.id, { id: ev.id, pubkey: ev.pubkey, created_at: ev.created_at, kind: 4, content, tags: [['p', ev.pubkey === this.pubkey ? other : this.pubkey]] });
-      } catch {
-        /* not decryptable */
-      }
-    }
+    const known = new Map<string, Rumor>();
+    for (const r of this.opened.values()) if (r) known.set(r.id, r);
     const rumors = [...known.values()].sort((a, b) => b.created_at - a.created_at);
     this.dms = { rumors, at: Date.now() };
     return rumors;
@@ -1547,16 +1577,16 @@ export class NostrClient implements NetworkClient {
     // that apps without NIP-17 support still receive the reply.
     const history = (this.dms?.rumors ?? []).filter((r) => this.convoOf(r) === convoId);
     if (recipients.length === 1 && history.length && history.every((r) => r.kind === 4)) {
-      const ev = await this.publishEvent({ kind: 4, content: nip04.encrypt(this.key, recipients[0], text), tags: [['p', recipients[0]]] });
+      const ev = await this.publishEvent({ kind: 4, content: await this.signer.nip04Encrypt(recipients[0], text), tags: [['p', recipients[0]]] });
       this.dms = undefined;
       return { id: ev.id, convoId, sender: this.author(this.pubkey), fromSelf: true, text, createdAt: iso(ev.created_at) };
     }
-    const wraps = nip17.wrapManyEvents(this.key, recipients.map((publicKey) => ({ publicKey })), text, undefined, undefined, createdAt);
+    const wraps = await giftWrapMessage(this.signer, this.pubkey, recipients, text, createdAt);
     // Deliver to the recipients' preferred DM relays (kind 10050) and our own.
     const inbox = await this.query({ kinds: [10050], authors: recipients, limit: 20 }).catch(() => []);
     const dmRelays = inbox.flatMap((e) => tagValues(e, 'relay')).map(normalizeRelay).filter((r): r is string => !!r);
     const targets = [...new Set([...this.relays, ...dmRelays])];
-    const results = await Promise.allSettled(wraps.flatMap((w) => pool().publish(targets, w, { maxWait: 8000 })));
+    const results = await Promise.allSettled(wraps.flatMap((w) => nostrPool().publish(targets, w, { maxWait: 8000 })));
     if (!results.some((r) => r.status === 'fulfilled')) throw new Error('Die Nachricht konnte an kein Relay gesendet werden.');
     this.dms = undefined;
     return {
@@ -1570,7 +1600,7 @@ export class NostrClient implements NetworkClient {
   }
 
   async startConversation(p: UProfile) {
-    if (!this.secret) throw new NotSupportedError('Direktnachrichten mit einem Nur-Lesen-Konto');
+    if (!this.canSign) throw new NotSupportedError('Direktnachrichten mit einem Nur-Lesen-Konto');
     return p.id;
   }
 
@@ -1583,7 +1613,7 @@ export class NostrClient implements NetworkClient {
   }
 
   async getMessageUnreadCount() {
-    if (!this.secret) return 0;
+    if (!this.canSign) return 0;
     const p = await this.listConversations().catch(() => ({ items: [] as UConversation[] }));
     return p.items.reduce((n, c) => n + (c.status === 'request' ? 0 : c.unread), 0);
   }

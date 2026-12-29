@@ -205,7 +205,10 @@ fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     let window = builder.build()?;
     log::info!("main window created ({})", window.label());
     #[cfg(windows)]
-    platform::show_main_window_cloaked(&window);
+    {
+        platform::show_main_window_cloaked(&window);
+        platform::pause_when_minimized(&window);
+    }
     #[cfg(desktop)]
     platform::show_main_window_fallback(app);
     Ok(())

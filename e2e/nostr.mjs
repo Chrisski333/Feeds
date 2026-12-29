@@ -6,7 +6,9 @@
  * signs in with a secret key through the interface, reads the timeline,
  * publishes a note, likes a post, votes in a poll (NIP-88), sees a picture
  * post (NIP-68), mutes a word (NIP-51), opens a thread and the notifications,
- * and checks the signed events that reach the relay.
+ * and checks the signed events that reach the relay. Finally it signs in a
+ * second time through a simulated signer app (NIP-46, bunker) that is
+ * reached over the same relay, and publishes a note signed by that app.
  *
  * Usage: node e2e/nostr.mjs [output folder]   (after `npm run build`)
  */
@@ -14,6 +16,7 @@ import { mkdirSync } from 'node:fs';
 import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent } from 'nostr-tools/pure';
 import { matchFilter } from 'nostr-tools/filter';
 import * as nip19 from 'nostr-tools/nip19';
+import * as nip44 from 'nostr-tools/nip44';
 import { fakeShell, launchBrowser, serveDist } from './harness.mjs';
 
 const OUT = process.argv[2] ?? 'test-results/nostr';
@@ -27,6 +30,10 @@ const ME = getPublicKey(me);
 const BOB = getPublicKey(bob);
 const sign = (sk, kind, content, tags = [], ago = 0) => finalizeEvent({ kind, content, tags, created_at: now - ago }, sk);
 const OTHER_VOTER = () => generateSecretKey();
+/** The simulated signer app's own key; it signs with `me`. */
+const bunker = generateSecretKey();
+const BUNKER = getPublicKey(bunker);
+const bunkerRequests = [];
 
 // ---------------- Relay contents ----------------
 const myNote = sign(me, 1, 'Mein erster Beitrag im Relay-Netz', [], 3600);
@@ -54,11 +61,46 @@ function matches(filter, ev) {
   return matchFilter(rest, ev);
 }
 
+/** Open subscriptions of all connections, for events that arrive later. */
+const live = new Set();
+function broadcast(ev) {
+  for (const s of live) if (s.filters.some((f) => matches(f, ev))) s.ws.send(JSON.stringify(['EVENT', s.sub, ev]));
+}
+
+/** The signer app (NIP-46): answers requests addressed to it. */
+function answerSigner(ev) {
+  const key = nip44.v2.utils.getConversationKey(bunker, ev.pubkey);
+  const { id, method, params } = JSON.parse(nip44.v2.decrypt(ev.content, key));
+  bunkerRequests.push(method);
+  const results = {
+    connect: () => 'ack',
+    get_public_key: () => ME,
+    sign_event: () => JSON.stringify(finalizeEvent(JSON.parse(params[0]), me)),
+    nip44_encrypt: () => nip44.v2.encrypt(params[1], nip44.v2.utils.getConversationKey(me, params[0])),
+    nip44_decrypt: () => nip44.v2.decrypt(params[1], nip44.v2.utils.getConversationKey(me, params[0])),
+  };
+  const result = results[method]?.();
+  const reply = finalizeEvent(
+    { kind: 24133, created_at: Math.floor(Date.now() / 1000), tags: [['p', ev.pubkey]], content: nip44.v2.encrypt(JSON.stringify(result === undefined ? { id, result: '', error: 'nicht unterstützt' } : { id, result }), key) },
+    bunker,
+  );
+  setTimeout(() => broadcast(reply), 20);
+}
+
 function serveRelay(ws) {
+  const mine = new Map();
+  ws.onClose(() => mine.forEach((s) => live.delete(s)));
   ws.onMessage((raw) => {
     const msg = JSON.parse(raw);
-    if (msg[0] === 'REQ') {
+    if (msg[0] === 'CLOSE') {
+      live.delete(mine.get(msg[1]));
+      mine.delete(msg[1]);
+    } else if (msg[0] === 'REQ') {
       const [, sub, ...filters] = msg;
+      live.delete(mine.get(sub));
+      const entry = { ws, sub, filters };
+      mine.set(sub, entry);
+      live.add(entry);
       const hits = new Map();
       for (const f of filters) {
         const list = store.filter((ev) => matches(f, ev)).sort((a, b) => b.created_at - a.created_at);
@@ -69,11 +111,14 @@ function serveRelay(ws) {
     } else if (msg[0] === 'EVENT') {
       const ev = msg[1];
       const ok = verifyEvent(ev);
-      if (ok) {
-        store.push(ev);
-        received.push(ev);
-      }
       ws.send(JSON.stringify(['OK', ev.id, ok, ok ? '' : 'invalid: bad signature']));
+      if (!ok) return;
+      if (ev.kind === 24133) {
+        if (ev.tags.some((t) => t[0] === 'p' && t[1] === BUNKER)) answerSigner(ev);
+        return;
+      }
+      store.push(ev);
+      received.push(ev);
     }
   });
 }
@@ -205,6 +250,34 @@ try {
     await page.goto(`${ORIGIN}/profile/${acc}/${BOB}`);
     await page.getByText('Betreibt Relays').first().waitFor();
     await shot('05-profil');
+  });
+
+  await step('Anmeldung mit Signier-App (NIP-46)', async () => {
+    // A fresh profile, as on a second device.
+    await page.evaluate(() => localStorage.clear());
+    await page.goto(`${ORIGIN}/accounts/add?network=nostr`);
+    await page.getByRole('tab', { name: /Signier-App/ }).click();
+    await page.getByRole('button', { name: /Verbindungscode/ }).click();
+    await page.getByRole('img', { name: /QR-Code/ }).waitFor();
+    if (!(await page.getByText(/^nostrconnect:\/\//).isVisible())) throw new Error('nostrconnect link missing');
+    await shot('06-signier-app');
+    await page.getByLabel('Bunker-Link oder Adresse').fill(`bunker://${BUNKER}?relay=${encodeURIComponent(RELAY)}&secret=e2e`);
+    await page.getByRole('button', { name: 'Mit Signier-App verbinden' }).click();
+    await page.getByText(/Angemeldet als Ich Testperson \(über Signier-App\)/).waitFor({ timeout: 15000 });
+    const stored = await page.evaluate(() => localStorage.getItem('amf.accounts'));
+    const toHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+    if (stored.includes(toHex(me)) || stored.includes(nip19.nsecEncode(me))) throw new Error('the secret key was stored');
+    if (!stored.includes(BUNKER)) throw new Error('signer connection not stored');
+
+    const before = received.length;
+    await page.evaluate(() => window.__amfShell.emit('menu', { type: 'compose' }));
+    await page.getByPlaceholder('Was gibt’s Neues?').fill('Signiert von der Signier-App');
+    await page.getByRole('button', { name: 'Posten', exact: true }).click();
+    for (let i = 0; i < 100 && !received.slice(before).some((e) => e.kind === 1); i++) await page.waitForTimeout(100);
+    const note = received.slice(before).find((e) => e.kind === 1);
+    if (!note) throw new Error('no note reached the relay');
+    if (note.pubkey !== ME || note.content !== 'Signiert von der Signier-App') throw new Error('wrong note');
+    if (!bunkerRequests.includes('connect') || !bunkerRequests.includes('sign_event')) throw new Error(`signer requests: ${bunkerRequests.join(', ')}`);
   });
 
   if (errors.length) throw new Error(`Errors in the page:\n${errors.join('\n')}`);
