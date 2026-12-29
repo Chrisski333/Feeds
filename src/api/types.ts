@@ -169,6 +169,13 @@ export interface UMedia {
   blurhash?: string;
   durationSec?: number;
   mime?: string;
+  /** Subtitles (WebVTT), e.g. PeerTube captions */
+  captions?: { lang: string; label: string; url: string }[];
+  /**
+   * Watch progress is reported to the server while playing (PeerTube: views,
+   * watch history and resume position). `startAt` is where the user stopped.
+   */
+  watch?: { sourceId: string; videoId: string; startAt?: number };
 }
 
 export interface ULinkCard {
@@ -264,7 +271,7 @@ export interface UPost {
   /** Lemmy/PieFed: community the post appeared in */
   community?: { id: string; name: string; title: string; icon?: string };
   /** Actions not possible for this post (e.g. liking PeerTube comments) */
-  disabledActions?: ('like' | 'repost' | 'bookmark' | 'reply' | 'quote')[];
+  disabledActions?: ('like' | 'repost' | 'bookmark' | 'reply' | 'quote' | 'edit')[];
   viewer: {
     liked?: boolean;
     /** Lemmy/PeerTube: negative vote */
@@ -465,7 +472,7 @@ export interface UList {
   description?: string;
   avatar?: string;
   memberCount?: number;
-  purpose?: 'curate' | 'moderation' | 'reference';
+  purpose?: 'curate' | 'moderation' | 'reference' | 'playlist';
   repliesPolicy?: string;
   exclusive?: boolean;
 }

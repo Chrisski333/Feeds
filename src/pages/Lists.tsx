@@ -38,13 +38,13 @@ export function ListsPage() {
           {qs[i].data?.map((l) => (
             <Link key={l.id} to={`/lists/${a.id}/${encodeURIComponent(l.id)}`} className="feed-row">
               <span className="feed-tile" style={l.avatar ? { background: 'none' } : undefined}>
-                {l.avatar ? <img src={l.avatar} alt="" /> : <Icon name={l.purpose === 'moderation' ? 'block' : 'list'} />}
+                {l.avatar ? <img src={l.avatar} alt="" /> : <Icon name={l.purpose === 'moderation' ? 'block' : l.purpose === 'playlist' ? 'video' : 'list'} />}
               </span>
               <div className="who">
                 <div className="t">{l.name}</div>
                 <div className="s">
-                  {l.purpose === 'moderation' ? 'Moderationsliste' : 'Liste'}
-                  {l.memberCount !== undefined && ` · ${l.memberCount} Mitglieder`}
+                  {l.purpose === 'moderation' ? 'Moderationsliste' : l.purpose === 'playlist' ? 'Playlist' : 'Liste'}
+                  {l.memberCount !== undefined && ` · ${l.memberCount} ${l.purpose === 'playlist' ? 'Videos' : 'Mitglieder'}`}
                   {l.description && ` · ${l.description}`}
                 </div>
               </div>
@@ -182,15 +182,18 @@ export function ListPage() {
           )
         }
       >
-        <Tabs
-          fill
-          active={tab}
-          onChange={setTab}
-          tabs={[
-            { id: 'posts', label: 'Beiträge' },
-            { id: 'members', label: 'Mitglieder' },
-          ]}
-        />
+        {/* Playlists hold videos, not people. */}
+        {list?.purpose !== 'playlist' && (
+          <Tabs
+            fill
+            active={tab}
+            onChange={setTab}
+            tabs={[
+              { id: 'posts', label: 'Beiträge' },
+              { id: 'members', label: 'Mitglieder' },
+            ]}
+          />
+        )}
       </PageHeader>
       {isModList && client.subscribeModList && (
         <div className="section">
@@ -219,7 +222,7 @@ export function ListPage() {
           </div>
         </div>
       )}
-      {tab === 'posts' ? (
+      {tab === 'posts' || list?.purpose === 'playlist' ? (
         <FeedView sources={sources} signature={sources[0].key} />
       ) : (
         <>

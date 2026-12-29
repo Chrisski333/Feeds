@@ -2,6 +2,11 @@
 /**
  * PeerTube – the video platform of the Fediverse (REST API /api/v1, OAuth with password grant).
  * Videos appear as posts with a title and an embedded player, comments as replies.
+ *
+ * Also covered: uploads (resumable, with channel choice, tags from hashtags and
+ * scheduled publication), editing videos, playlists (shown as lists), watch
+ * history with resume position, subtitles, followers of one's own account and
+ * channels, muted accounts and servers, and livestreams.
  */
 import type { AuthorFeedFilter, ClientFeatures, NetworkClient, SearchKind } from './client';
 import { NotSupportedError } from './client';
@@ -20,13 +25,14 @@ import type {
   UNotificationType,
   UPost,
   UProfile,
+  UScheduledPost,
   UThread,
   UThreadNode,
   UTrend,
 } from './types';
 import { HttpError, hostOf } from '../lib/http';
 import { markdownToHtml } from '../lib/markup';
-import { htmlToText, sanitizeHtml } from '../lib/html';
+import { escapeHtml, htmlToText, sanitizeHtml } from '../lib/html';
 import { formatDuration, compactNumber } from '../lib/time';
 import { useAccounts } from '../state/accounts';
 
@@ -113,7 +119,60 @@ const NOTIF_TYPES: Record<number, UNotificationType> = {
   2: 'reply', // new comment below one of the user's videos
   10: 'follow', // new follower
   11: 'mention', // mention in a comment
+  21: 'status', // new livestream in a subscription
 };
+
+/** Texts for the other notification types concerning the user's own videos and channels. */
+const NOTIF_TEXTS: Record<number, string> = {
+  4: 'Dein Video wurde von der Moderation gesperrt',
+  5: 'Dein Video wurde wieder freigegeben',
+  6: 'Dein Video ist veröffentlicht',
+  7: 'Dein Video-Import ist abgeschlossen',
+  8: 'Dein Video-Import ist fehlgeschlagen',
+  15: 'Der Status deiner Meldung hat sich geändert',
+  16: 'Neue Nachricht zu deiner Meldung',
+  19: 'Die Bearbeitung deines Videos ist abgeschlossen',
+  22: 'Untertitel für dein Video wurden erzeugt',
+  23: 'Du wurdest eingeladen, an einem Kanal mitzuarbeiten',
+  24: 'Deine Einladung zur Mitarbeit wurde angenommen',
+  25: 'Deine Einladung zur Mitarbeit wurde abgelehnt',
+  26: 'Dir soll ein Video übertragen werden',
+  27: 'Die Übertragung eines Videos wurde angenommen',
+};
+
+/** PeerTube privacy IDs. */
+const PRIVACY = { public: 1, unlisted: 2, private: 3, internal: 4, password: 5 } as const;
+
+function privacyOf(visibility?: string): number {
+  return visibility === 'unlisted' ? PRIVACY.unlisted : visibility === 'private' || visibility === 'direct' ? PRIVACY.private : PRIVACY.public;
+}
+
+/**
+ * Tags for a video from the hashtags in its description: PeerTube accepts up
+ * to five tags of 2–30 characters.
+ */
+export function tagsFromText(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/(?:^|\s)#([\p{L}\p{N}_][\p{L}\p{N}_-]*)/gu)) {
+    const tag = m[1].slice(0, 30);
+    if (tag.length >= 2 && !out.some((t) => t.toLowerCase() === tag.toLowerCase())) out.push(tag);
+    if (out.length === 5) break;
+  }
+  return out;
+}
+
+/** Size of the pieces of a resumable upload (PeerTube's own web client uses ~10 MB too). */
+const CHUNK_SIZE = 10 * 1024 * 1024;
+
+/** Adds fields to a multipart request the way PeerTube expects (tags[]=…, scheduleUpdate[updateAt]=…). */
+function appendFields(form: FormData, fields: Record<string, unknown>) {
+  for (const [key, value] of Object.entries(fields)) {
+    if (value === undefined || value === null) continue;
+    if (Array.isArray(value)) value.forEach((v) => form.append(`${key}[]`, String(v)));
+    else if (typeof value === 'object') for (const [k, v] of Object.entries(value)) form.append(`${key}[${k}]`, String(v));
+    else form.append(key, String(value));
+  }
+}
 
 export class PeerTubeClient implements NetworkClient {
   readonly features: ClientFeatures = {
@@ -122,13 +181,13 @@ export class PeerTubeClient implements NetworkClient {
     selfLabels: false,
     polls: false,
     quotes: false,
-    edit: false,
+    edit: true,
     bookmarks: true,
     threadgate: false,
     customFeeds: false,
     hashtagsFollow: false,
     translation: false,
-    scheduled: false,
+    scheduled: true,
     directMessages: 'none',
     likesTab: false,
     mediaGrid: true,
@@ -222,7 +281,7 @@ export class PeerTubeClient implements NetworkClient {
     };
   }
 
-  video(v: any, detail = false): UPost {
+  video(v: any, detail = false, captions?: { lang: string; label: string; url: string }[]): UPost {
     const channel = v.channel ?? v.account;
     const author = this.actor(channel);
     const id = `v:${v.uuid ?? v.shortUUID ?? v.id}`;
@@ -248,17 +307,37 @@ export class PeerTubeClient implements NetworkClient {
       sensitive: !!v.nsfw,
       contentWarning: v.nsfw ? 'Sensibler Inhalt' : undefined,
       media: playable
-        ? [{ type: 'video', url: hls ?? file.fileUrl, hls: !!hls, previewUrl: thumb, width: 16, height: 9, durationSec: v.duration, alt: v.name }]
+        ? [
+            {
+              type: 'video',
+              url: hls ?? file.fileUrl,
+              hls: !!hls,
+              previewUrl: thumb,
+              width: 16,
+              height: 9,
+              durationSec: v.duration,
+              alt: v.name,
+              captions: captions?.length ? captions : undefined,
+              // Livestreams have no position to resume.
+              watch: v.isLive ? undefined : { sourceId: this.account.id, videoId: String(v.uuid ?? v.id), startAt: v.userHistory?.currentTime || undefined },
+            },
+          ]
         : [],
       card: playable
         ? undefined
         : { url: watchUrl, image: thumb, providerName: `PeerTube · ${views}`, embedUrl: `${this.instance}/videos/embed/${v.uuid}?autoplay=1` },
       isReply: false,
-      reason: v.isLive ? (v.state?.id === 1 ? 'Live-Übertragung' : 'Livestream') : undefined,
       live: !!v.isLive && v.state?.id === 1,
       counts: { replies: v.comments ?? 0, reposts: 0, likes: v.likes ?? 0, dislikes: v.dislikes ?? 0, views: v.views },
       viewer: {},
-      visibility: v.privacy?.id === 2 ? 'unlisted' : v.privacy?.id === 3 ? 'private' : v.privacy?.id === 4 ? 'private' : 'public',
+      visibility: v.privacy?.id === PRIVACY.unlisted ? 'unlisted' : v.privacy?.id >= PRIVACY.private ? 'private' : 'public',
+      reason: v.isLive
+        ? v.state?.id === 1
+          ? 'Live-Übertragung'
+          : 'Livestream'
+        : v.scheduledUpdate?.updateAt
+          ? `Geplant für ${new Date(v.scheduledUpdate.updateAt).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })}`
+          : undefined,
       isOwn: !!v.account?.name && `${v.account.name}@${v.account.host ?? this.host}` === this.account.handle,
       disabledActions: ['repost', 'quote'],
     };
@@ -285,7 +364,8 @@ export class PeerTubeClient implements NetworkClient {
       counts: { replies: c.totalReplies ?? 0, reposts: 0, likes: 0 },
       viewer: {},
       isOwn: !!c.account && `${c.account.name}@${c.account.host ?? this.host}` === this.account.handle,
-      disabledActions: ['like', 'repost', 'quote', 'bookmark'],
+      // PeerTube cannot edit comments.
+      disabledActions: ['like', 'repost', 'quote', 'bookmark', 'edit'],
     };
   }
 
@@ -392,7 +472,7 @@ export class PeerTubeClient implements NetworkClient {
       this.req('GET', `/videos/${videoId}`),
       this.req('GET', `/videos/${videoId}/comment-threads`, { query: { count: 50, sort: '-createdAt' } }).catch(() => ({ data: [] })),
     ]);
-    const focus = this.video(video, true);
+    const focus = this.video(video, true, await this.captions(videoId));
     await this.applyRating(focus, video.id);
     const nodes: UThreadNode[] = await Promise.all(
       (threads.data ?? []).map(async (t: any) => {
@@ -418,9 +498,26 @@ export class PeerTubeClient implements NetworkClient {
     const { kind, videoId } = this.parse(await this.localVideoId(postId));
     const video = await this.req('GET', `/videos/${videoId}`);
     if (kind === 'c') throw new NotSupportedError('Einzelne Kommentare abrufen');
-    const p = this.video(video, true);
+    const p = this.video(video, true, await this.captions(videoId));
     await this.applyRating(p, video.id);
     return p;
+  }
+
+  /** Subtitles of a video (WebVTT files). */
+  private async captions(videoId: string): Promise<{ lang: string; label: string; url: string }[]> {
+    const r = await this.req('GET', `/videos/${videoId}/captions`).catch(() => null);
+    return (r?.data ?? [])
+      .map((c: any) => ({
+        lang: String(c.language?.id ?? ''),
+        label: `${c.language?.label ?? c.language?.id ?? '?'}${c.automaticallyGenerated ? ' (automatisch)' : ''}`,
+        url: this.abs(c.fileUrl ?? c.captionPath) ?? '',
+      }))
+      .filter((c: { url: string }) => c.url);
+  }
+
+  /** Reports the playback position (every few seconds while playing). */
+  async reportWatching(videoId: string, seconds: number, seek?: boolean) {
+    await this.req('POST', `/videos/${videoId}/views`, { json: { currentTime: Math.max(0, Math.floor(seconds)), ...(seek ? { viewEvent: 'seek' } : {}) } });
   }
 
   getLikedBy(): Promise<Page<UProfile>> {
@@ -486,6 +583,7 @@ export class PeerTubeClient implements NetworkClient {
   // ---------------- Composing ----------------
 
   async publish(draft: ComposeDraft): Promise<UPost | undefined> {
+    if (draft.editOf) return this.updateVideo(draft.editOf, draft);
     if (draft.replyTo) {
       const { kind, videoId, commentId } = this.parse(await this.localVideoId(draft.replyTo));
       const r =
@@ -496,20 +594,156 @@ export class PeerTubeClient implements NetworkClient {
     }
     const video = draft.media.find((m) => m.type === 'video');
     if (!video) throw new Error('Für PeerTube wird ein Video benötigt.');
-    const me = await this.req('GET', '/users/me');
-    const channelId = me.videoChannels?.[0]?.id;
+    const chosen = draft.communities?.[this.account.id];
+    const channelId = chosen ? Number(chosen) : (await this.getMyChannels())[0]?.id;
     if (!channelId) throw new Error('Kein Kanal zum Hochladen gefunden.');
+    const privacy = privacyOf(draft.visibility);
+    const fields: Record<string, unknown> = {
+      channelId,
+      name: (draft.title || draft.text.split('\n')[0] || video.file.name).slice(0, 120),
+      // Scheduled videos stay private until the server publishes them.
+      privacy: draft.scheduledAt ? PRIVACY.private : privacy,
+      waitTranscoding: true,
+    };
+    if (draft.text) fields.description = draft.text;
+    if (draft.language) fields.language = draft.language;
+    if (draft.sensitive) fields.nsfw = true;
+    const tags = tagsFromText(draft.text);
+    if (tags.length) fields.tags = tags;
+    if (draft.scheduledAt) fields.scheduleUpdate = { updateAt: draft.scheduledAt, privacy };
+    const uploaded = await this.uploadResumable(video.file, fields).catch((e) => {
+      // Servers or web views that do not offer resumable uploads: one request.
+      if (e instanceof HttpError && e.status !== 404 && e.status !== 405) throw e;
+      return this.uploadSingle(video.file, fields);
+    });
+    return this.getPost(`v:${uploaded.uuid}`).catch(() => undefined);
+  }
+
+  /** Classic upload in a single request (POST /videos/upload). */
+  private async uploadSingle(file: File, fields: Record<string, unknown>): Promise<{ uuid: string }> {
     const form = new FormData();
-    form.append('videofile', video.file);
-    form.append('channelId', String(channelId));
-    form.append('name', (draft.title || draft.text.split('\n')[0] || video.file.name).slice(0, 120));
-    if (draft.text) form.append('description', draft.text);
-    form.append('privacy', draft.visibility === 'unlisted' ? '2' : draft.visibility === 'private' || draft.visibility === 'direct' ? '3' : '1');
-    if (draft.language) form.append('language', draft.language);
-    if (draft.sensitive) form.append('nsfw', 'true');
-    form.append('waitTranscoding', 'true');
+    form.append('videofile', file);
+    appendFields(form, fields);
     const r = await this.req('POST', '/videos/upload', { form });
-    return this.getPost(`v:${r.video.uuid}`).catch(() => undefined);
+    return r.video;
+  }
+
+  /**
+   * Resumable upload (POST/PUT /videos/upload-resumable): the file goes up in
+   * pieces, so large videos and unstable connections work, and a piece that
+   * fails is sent again.
+   */
+  private async uploadResumable(file: File, fields: Record<string, unknown>): Promise<{ uuid: string }> {
+    if (this.creds.expiresAt && this.creds.expiresAt < Date.now() + 30_000) await this.refresh().catch(() => undefined);
+    const auth = () => ({ Authorization: `Bearer ${this.creds.accessToken}` });
+    const init = await fetch(`${this.instance}/api/v1/videos/upload-resumable`, {
+      method: 'POST',
+      headers: {
+        ...auth(),
+        'Content-Type': 'application/json',
+        'X-Upload-Content-Length': String(file.size),
+        'X-Upload-Content-Type': file.type || 'video/mp4',
+      },
+      body: JSON.stringify({ ...fields, filename: file.name }),
+    });
+    const location = init.headers.get('location');
+    if (!init.ok || !location) {
+      const data = await init.json().catch(() => undefined);
+      // No upload address (e.g. hidden by CORS): fall back to the classic upload.
+      throw new HttpError(init.ok ? 404 : init.status, data?.detail ?? data?.error ?? `HTTP ${init.status}`, data);
+    }
+    const url = new URL(location, this.instance).toString();
+    let offset = 0;
+    let failures = 0;
+    for (;;) {
+      const end = Math.min(offset + CHUNK_SIZE, file.size);
+      let res: Response;
+      try {
+        res = await fetch(url, {
+          method: 'PUT',
+          headers: { ...auth(), 'Content-Type': 'application/octet-stream', 'Content-Range': `bytes ${offset}-${end - 1}/${file.size}` },
+          body: file.slice(offset, end),
+        });
+      } catch (e) {
+        if (++failures > 3) throw e;
+        await new Promise((r) => setTimeout(r, 2000 * failures));
+        continue;
+      }
+      if (res.status === 200 || res.status === 201) return (await res.json()).video;
+      if (res.status === 308) {
+        // "Range: bytes=0-<last byte received>"
+        const range = /bytes=\d+-(\d+)/.exec(res.headers.get('range') ?? '');
+        offset = range ? Number(range[1]) + 1 : end;
+        failures = 0;
+        continue;
+      }
+      if (res.status >= 500 && ++failures <= 3) {
+        await new Promise((r) => setTimeout(r, 2000 * failures));
+        continue;
+      }
+      const data = await res.json().catch(() => undefined);
+      throw new HttpError(res.status, data?.detail ?? data?.error ?? `HTTP ${res.status}`, data);
+    }
+  }
+
+  /** Edits title, description, visibility and sensitivity of an own video. */
+  private async updateVideo(post: UPost, draft: ComposeDraft): Promise<UPost | undefined> {
+    const { kind, videoId } = this.parse(post.id);
+    if (kind !== 'v') throw new NotSupportedError('Kommentare bearbeiten');
+    const fields: Record<string, unknown> = {
+      name: (draft.title || post.title || draft.text.split('\n')[0] || 'Video').slice(0, 120),
+      description: draft.text,
+      nsfw: !!draft.sensitive,
+      tags: tagsFromText(draft.text),
+    };
+    if (draft.language) fields.language = draft.language;
+    const current = await this.req('GET', `/videos/${videoId}`);
+    // Keep a pending publication date; otherwise apply the chosen visibility
+    // (password-protected and internal videos keep theirs).
+    if (current.scheduledUpdate?.updateAt) fields.scheduleUpdate = { updateAt: current.scheduledUpdate.updateAt, privacy: privacyOf(draft.visibility) };
+    else if (current.privacy?.id !== PRIVACY.password && current.privacy?.id !== PRIVACY.internal) fields.privacy = privacyOf(draft.visibility);
+    const form = new FormData();
+    appendFields(form, fields);
+    await this.req('PUT', `/videos/${videoId}`, { form });
+    return this.getPost(post.id).catch(() => undefined);
+  }
+
+  /** The user's channels, for the channel choice when uploading. */
+  async getCommunities(): Promise<{ id: string; name: string; title: string; icon?: string }[]> {
+    const me = await this.req('GET', '/users/me');
+    return (me.videoChannels ?? []).map((c: any) => ({
+      id: String(c.id),
+      name: c.name,
+      title: c.displayName || c.name,
+      icon: this.abs(c.avatars?.[0]?.path),
+    }));
+  }
+
+  // ---------------- Scheduled publication ----------------
+
+  /** Own videos that the server will publish later. */
+  async getScheduledPosts(): Promise<UScheduledPost[]> {
+    const r = await this.req('GET', '/users/me/videos', { query: { count: 100, sort: '-createdAt' } });
+    return (r.data ?? [])
+      .filter((v: any) => v.scheduledUpdate?.updateAt)
+      .map((v: any) => ({
+        id: String(v.uuid),
+        sourceId: this.account.id,
+        scheduledAt: v.scheduledUpdate.updateAt,
+        text: v.name,
+        visibility: v.scheduledUpdate.privacy === PRIVACY.unlisted ? 'unlisted' : v.scheduledUpdate.privacy === PRIVACY.private ? 'private' : 'public',
+        mediaCount: 1,
+      }));
+  }
+  async reschedulePost(id: string, scheduledAt: string) {
+    const v = await this.req('GET', `/videos/${id}`);
+    const form = new FormData();
+    appendFields(form, { scheduleUpdate: { updateAt: scheduledAt, privacy: v.scheduledUpdate?.privacy ?? PRIVACY.public } });
+    await this.req('PUT', `/videos/${id}`, { form });
+  }
+  /** A scheduled video that is no longer wanted is deleted (it was never published). */
+  async cancelScheduledPost(id: string) {
+    await this.req('DELETE', `/videos/${id}`);
   }
 
   // ---------------- Livestreams ----------------
@@ -615,8 +849,27 @@ export class PeerTubeClient implements NetworkClient {
       relationship: { following: !!sub?.[a.handle], followedBy: false, muting: false, blocking: false },
     };
   }
-  async getFollowers(): Promise<Page<UProfile>> {
-    return { items: [] };
+  /**
+   * Followers of the user's own account or one of their channels (PeerTube
+   * shows followers only to the owner).
+   */
+  async getFollowers(actor: string, cursor?: string): Promise<Page<UProfile>> {
+    const handle = actor.replace(/^@/, '');
+    const name = handle.split('@')[0];
+    const local = !handle.includes('@') || handle.endsWith(`@${this.host}`);
+    if (!local) return { items: [] };
+    const own = handle === this.account.handle || (await this.getMyChannels().catch(() => [])).some((c) => c.name === name);
+    if (!own) return { items: [] };
+    const start = Number(cursor ?? 0);
+    const path = handle === this.account.handle ? `/accounts/${encodeURIComponent(name)}/followers` : `/video-channels/${encodeURIComponent(name)}/followers`;
+    const r = await this.req('GET', path, { query: { start, count: 30, sort: '-createdAt' } });
+    const items: UProfile[] = (r.data ?? [])
+      .filter((f: any) => f.follower)
+      .map((f: any) => {
+        const a = this.actor(f.follower);
+        return { id: a.handle, sourceId: this.account.id, handle: a.handle, displayName: a.displayName, avatar: a.avatar, description: { text: '' }, isSelf: false };
+      });
+    return { items, cursor: start + items.length < (r.total ?? 0) && items.length ? String(start + items.length) : undefined };
   }
   async getFollowing(actor: string, cursor?: string): Promise<Page<UProfile>> {
     if (actor.replace(/^@/, '') !== this.account.handle) return { items: [] };
@@ -641,6 +894,37 @@ export class PeerTubeClient implements NetworkClient {
   block(p: UProfile, block: boolean) {
     return this.mute(p, block);
   }
+  /** Muted accounts (PeerTube has one list for muting and blocking). */
+  async getMutes(cursor?: string): Promise<Page<UProfile>> {
+    const start = Number(cursor ?? 0);
+    const r = await this.req('GET', '/users/me/blocklist/accounts', { query: { start, count: 30, sort: '-createdAt' } });
+    const items: UProfile[] = (r.data ?? []).map((b: any) => {
+      const a = this.actor(b.blockedAccount);
+      return {
+        id: a.handle,
+        sourceId: this.account.id,
+        handle: a.handle,
+        displayName: a.displayName,
+        avatar: a.avatar,
+        description: { text: '' },
+        isSelf: false,
+        relationship: { following: false, followedBy: false, muting: true, blocking: true },
+      };
+    });
+    return { items, cursor: start + items.length < (r.total ?? 0) && items.length ? String(start + items.length) : undefined };
+  }
+  getBlocks(cursor?: string) {
+    return this.getMutes(cursor);
+  }
+  /** Muted servers: nothing from their accounts is shown. */
+  async getBlockedDomains(): Promise<string[]> {
+    const r = await this.req('GET', '/users/me/blocklist/servers', { query: { count: 100 } });
+    return (r.data ?? []).map((b: any) => b.blockedServer?.host).filter(Boolean);
+  }
+  async blockDomain(domain: string, block: boolean) {
+    if (block) await this.req('POST', '/users/me/blocklist/servers', { json: { host: domain } });
+    else await this.req('DELETE', `/users/me/blocklist/servers/${encodeURIComponent(domain)}`);
+  }
   async updateProfile(input: { displayName?: string; description?: string; avatar?: File }) {
     const body: Record<string, unknown> = {};
     if (input.displayName !== undefined) body.displayName = input.displayName;
@@ -664,7 +948,7 @@ export class PeerTubeClient implements NetworkClient {
       items: data.map((n) => {
         const type = NOTIF_TYPES[n.type] ?? 'other';
         const v = n.video ?? n.comment?.video;
-        const actor = n.comment?.account ?? n.actorFollow?.follower ?? n.video?.channel;
+        const actor = n.comment?.account ?? n.actorFollow?.follower ?? n.video?.channel ?? n.videoOwnership?.initiatorAccount;
         const vid = v?.uuid;
         return {
           key: `${this.account.id}|${n.id}`,
@@ -681,6 +965,7 @@ export class PeerTubeClient implements NetworkClient {
                 ? this.comment({ ...n.comment, text: n.comment.text ?? '', createdAt: n.createdAt }, vid)
                 : undefined,
           subject: v && type !== 'status' ? this.video({ ...v, channel: v.channel ?? {} }) : undefined,
+          fallback: type === 'other' && NOTIF_TEXTS[n.type] ? { title: NOTIF_TEXTS[n.type], summary: v?.name ? escapeHtml(v.name) : undefined } : undefined,
         } satisfies UNotification;
       }),
       cursor: start + data.length < (r.total ?? 0) ? String(start + data.length) : undefined,
@@ -720,29 +1005,72 @@ export class PeerTubeClient implements NetworkClient {
     return (r.data ?? []).map((v: any) => ({ kind: 'link' as const, name: v.name, url: v.url, description: `${compactNumber(v.views)} Aufrufe`, image: this.abs(v.thumbnailPath) }));
   }
 
-  // ---------------- Not available ----------------
+  // ---------------- Playlists (shown as lists) ----------------
 
-  getLists(): Promise<UList[]> {
-    return Promise.resolve([]);
+  /** The user's playlists, "Watch later" included. */
+  async getLists(): Promise<UList[]> {
+    const name = this.account.handle.split('@')[0];
+    const r = await this.req('GET', `/accounts/${encodeURIComponent(name)}/video-playlists`, { query: { count: 100, sort: '-updatedAt' } });
+    return (r.data ?? []).map((pl: any) => ({
+      id: String(pl.id),
+      name: pl.type?.id === 2 ? 'Später ansehen' : pl.displayName,
+      description: pl.description || undefined,
+      avatar: this.abs(pl.thumbnailPath),
+      memberCount: pl.videosLength,
+      purpose: 'playlist' as const,
+    }));
   }
-  getListFeed(): Promise<Page<UPost>> {
-    return Promise.resolve({ items: [] });
+  async getListFeed(listId: string, cursor?: string): Promise<Page<UPost>> {
+    const start = Number(cursor ?? 0);
+    const r = await this.req('GET', `/video-playlists/${listId}/videos`, { query: { start, count: 20 } });
+    const data: any[] = r.data ?? [];
+    return {
+      items: data.filter((e) => e.video).map((e) => this.video(e.video)),
+      cursor: start + data.length < (r.total ?? 0) && data.length ? String(start + data.length) : undefined,
+    };
   }
   getListMembers(): Promise<Page<UProfile>> {
     return Promise.resolve({ items: [] });
   }
-  createList(): Promise<UList> {
-    throw new NotSupportedError('Listen');
+  /** New playlists are private: public ones would need a channel. */
+  async createList(input: { name: string; description?: string }): Promise<UList> {
+    const form = new FormData();
+    form.append('displayName', input.name.slice(0, 120));
+    if (input.description) form.append('description', input.description);
+    form.append('privacy', String(PRIVACY.private));
+    const r = await this.req('POST', '/video-playlists', { form });
+    return { id: String(r.videoPlaylist.id), name: input.name, description: input.description, purpose: 'playlist' };
   }
-  deleteList(): Promise<void> {
-    throw new NotSupportedError('Listen');
+  async deleteList(listId: string): Promise<void> {
+    await this.req('DELETE', `/video-playlists/${listId}`);
   }
   addToList(): Promise<void> {
-    throw new NotSupportedError('Listen');
+    throw new NotSupportedError('Personen zu Playlists hinzufügen');
   }
   removeFromList(): Promise<void> {
-    throw new NotSupportedError('Listen');
+    throw new NotSupportedError('Personen aus Playlists entfernen');
   }
+  /** IDs of the user's playlists that contain the video. */
+  async getPlaylistsOf(post: UPost): Promise<string[]> {
+    const { videoId } = this.parse(await this.localVideoId(post));
+    const video = await this.req('GET', `/videos/${videoId}`);
+    const exist = await this.req('GET', '/users/me/video-playlists/videos-exist', { query: { videoIds: video.id } });
+    return (exist?.[video.id] ?? []).map((e: any) => String(e.playlistId));
+  }
+  async setInPlaylist(listId: string, post: UPost, inList: boolean): Promise<void> {
+    const { videoId } = this.parse(await this.localVideoId(post));
+    const video = await this.req('GET', `/videos/${videoId}`);
+    if (inList) {
+      await this.req('POST', `/video-playlists/${listId}/videos`, { json: { videoId: video.id } });
+      return;
+    }
+    const exist = await this.req('GET', '/users/me/video-playlists/videos-exist', { query: { videoIds: video.id } });
+    const el = (exist?.[video.id] ?? []).find((e: any) => String(e.playlistId) === listId);
+    if (el) await this.req('DELETE', `/video-playlists/${listId}/videos/${el.playlistElementId}`);
+  }
+
+  // ---------------- Not available ----------------
+
   listConversations(): Promise<Page<UConversation>> {
     return Promise.resolve({ items: [] });
   }

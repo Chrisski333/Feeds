@@ -14,6 +14,7 @@ import { accountDomain, blockDomainVia, isDomainMuted, toggleDomainMute } from '
 import { isFutureDated } from '../lib/futureItems';
 import { InteractionSettingsDialog } from './InteractionSettings';
 import { AddToPixelfedCollectionDialog, isPixelfed } from '../pages/Pixelfed';
+import { PlaylistDialog } from './PlaylistDialog';
 import { hasDomainBlocks } from '../lib/mastoFeatures';
 import { compactNumber, fullTime, shortTime } from '../lib/time';
 import { feedPath, postPath, profilePath } from '../lib/routes';
@@ -148,6 +149,7 @@ function PostCardInner({ post, focus, threadBelow, threadAbove, showSource, hide
   const [reporting, setReporting] = useState(false);
   const [gating, setGating] = useState(false);
   const [pfCollecting, setPfCollecting] = useState(false);
+  const [playlisting, setPlaylisting] = useState(false);
   const qc = useQueryClient();
   const menu = useMenu();
   const { confirm, node: confirmNode } = useConfirm();
@@ -223,7 +225,7 @@ function PostCardInner({ post, focus, threadBelow, threadAbove, showSource, hide
         { icon: 'quote', label: 'Zitate', onClick: () => navigate(`${postPath(post)}/quotes`), hidden: !client?.getQuotes },
         { separator: true, label: '' },
         { icon: 'pin', label: post.viewer.pinned ? 'Vom Profil lösen' : 'Am Profil anpinnen', onClick: () => pinPost(post), hidden: !post.isOwn || !client?.pinPost },
-        { icon: 'edit', label: 'Bearbeiten', onClick: () => openComposer({ editOf: post }), hidden: !post.isOwn || !features?.edit },
+        { icon: 'edit', label: 'Bearbeiten', onClick: () => openComposer({ editOf: post }), hidden: !post.isOwn || !features?.edit || !!post.disabledActions?.includes('edit') },
         { icon: 'mute', label: post.viewer.threadMuted ? 'Unterhaltung nicht mehr stummschalten' : 'Unterhaltung stummschalten', onClick: () => muteThread(post), hidden: !client?.muteThread },
         {
           icon: 'zap',
@@ -235,6 +237,7 @@ function PostCardInner({ post, focus, threadBelow, threadAbove, showSource, hide
             if (sats > 0) await zapPost(post, sats);
           },
         },
+        { icon: 'list', label: 'Zu Playlist hinzufügen …', onClick: () => setPlaylisting(true), hidden: !client?.setInPlaylist || !post.id.startsWith('v:') },
         { icon: 'layers', label: 'Zu Sammlung hinzufügen …', onClick: () => setPfCollecting(true), hidden: !post.isOwn || !client || !isPixelfed(client.account) || !post.media.length },
         { icon: 'sliders', label: 'Wer darf antworten/zitieren …', onClick: () => setGating(true), hidden: !post.isOwn || !isBsky || !client?.setInteractionSettings },
         {
@@ -594,6 +597,7 @@ function PostCardInner({ post, focus, threadBelow, threadAbove, showSource, hide
         {reporting && <ReportDialog sourceId={post.sourceId} target={{ post }} onClose={() => setReporting(false)} />}
         {gating && <InteractionSettingsDialog post={post} onClose={() => setGating(false)} />}
         {pfCollecting && <AddToPixelfedCollectionDialog post={post} onClose={() => setPfCollecting(false)} />}
+        {playlisting && <PlaylistDialog post={post} onClose={() => setPlaylisting(false)} />}
       </article>
     );
   }
@@ -645,6 +649,7 @@ function PostCardInner({ post, focus, threadBelow, threadAbove, showSource, hide
       {reporting && <ReportDialog sourceId={post.sourceId} target={{ post }} onClose={() => setReporting(false)} />}
         {gating && <InteractionSettingsDialog post={post} onClose={() => setGating(false)} />}
         {pfCollecting && <AddToPixelfedCollectionDialog post={post} onClose={() => setPfCollecting(false)} />}
+        {playlisting && <PlaylistDialog post={post} onClose={() => setPlaylisting(false)} />}
     </article>
   );
 }

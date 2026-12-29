@@ -152,10 +152,6 @@ fn open_sign_in_window(app: &AppHandle, pending: Pending, target: url::Url) -> R
             crate::platform::open_in_browser(&popup_app, url.as_str());
             tauri::webview::NewWindowResponse::Deny
         });
-    #[cfg(windows)]
-    {
-        builder = builder.additional_browser_args(crate::WEBVIEW2_ARGS);
-    }
     if let Some(main) = crate::main_window(app) {
         builder = builder.parent(&main).map_err(|e| e.to_string())?;
     }

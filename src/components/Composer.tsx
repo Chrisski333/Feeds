@@ -146,8 +146,11 @@ function Composer({ ctx, onClose }: { ctx: ComposerContext; onClose: () => void 
   const maxMedia = Math.min(...clients.map((c) => c.features.maxMedia), clients.some((c) => c.features.maxMedia > 4) && !hasBsky ? 16 : 4);
   const canPoll = clients.some((c) => c.features.polls);
   const canSchedule = clients.length > 0 && clients.every((c) => c.features.scheduled);
-  const needsTitle = !ctx.replyTo && !ctx.editOf && clients.some((c) => c.features.titleRequired);
+  // Editing a post that has a title (PeerTube video) also edits the title.
+  const needsTitle = !ctx.replyTo && (!ctx.editOf || !!ctx.editOf.title) && clients.some((c) => c.features.titleRequired);
   const lemmyClients = !ctx.replyTo && !ctx.editOf ? clients.filter((c) => c.features.communityRequired) : [];
+  // PeerTube: channel to upload to (the first one unless another is chosen).
+  const channelClients = !ctx.replyTo && !ctx.editOf ? clients.filter((c) => !c.features.communityRequired && c.account.software === 'peertube' && c.getCommunities) : [];
   const [title, setTitle] = useState('');
   const [communities, setCommunities] = useState<Record<string, string>>({});
   const canQuotePolicy = clients.some((c) => c.account.protocol === 'activitypub' && c.features.quotes);
@@ -165,6 +168,7 @@ function Composer({ ctx, onClose }: { ctx: ComposerContext; onClose: () => void 
         })
         .catch(() => setText(p.content.text));
     } else setText(p.content.text);
+    if (p.title) setTitle(p.title);
     if (p.visibility) setVisibility(p.visibility);
     if (p.sensitive) setSensitive(true);
   }, [ctx.editOf]);
@@ -453,6 +457,16 @@ function Composer({ ctx, onClose }: { ctx: ComposerContext; onClose: () => void 
         )}
         {lemmyClients.map((c) => (
           <CommunityPicker key={c.account.id} accountId={c.account.id} handle={c.account.handle} value={communities[c.account.id]} onChange={(id) => setCommunities((m) => ({ ...m, [c.account.id]: id }))} />
+        ))}
+        {channelClients.map((c) => (
+          <CommunityPicker
+            key={c.account.id}
+            kind="channel"
+            accountId={c.account.id}
+            handle={c.account.handle}
+            value={communities[c.account.id]}
+            onChange={(id) => setCommunities((m) => ({ ...m, [c.account.id]: id }))}
+          />
         ))}
         <div className="composer-main">
           <Avatar src={accounts[0]?.avatar} name={accounts[0]?.displayName} size={42} />
@@ -871,8 +885,20 @@ async function mediaDimensions(file: File, url: string, type: ComposeMedia['type
 
 export type { Account };
 
-/** Community picker for Lemmy/PieFed: subscribed communities and search. */
-function CommunityPicker({ accountId, handle, value, onChange }: { accountId: string; handle: string; value?: string; onChange: (id: string) => void }) {
+/** Community picker for Lemmy/PieFed (subscribed communities and search), or channel picker for PeerTube. */
+function CommunityPicker({
+  accountId,
+  handle,
+  value,
+  onChange,
+  kind = 'community',
+}: {
+  accountId: string;
+  handle: string;
+  value?: string;
+  onChange: (id: string) => void;
+  kind?: 'community' | 'channel';
+}) {
   const [query, setQuery] = useState('');
   const [list, setList] = useState<{ id: string; name: string; title: string }[]>([]);
   const q = useDebounced(query, 350);
@@ -887,20 +913,33 @@ function CommunityPicker({ accountId, handle, value, onChange }: { accountId: st
     };
   }, [accountId, q]);
   const selected = list.find((c) => c.id === value);
+  const channel = kind === 'channel';
+  // A single channel needs no choice.
+  if (channel && list.length < 2) return null;
   return (
     <div className="row" style={{ padding: '10px 16px 0', flexWrap: 'wrap' }}>
-      <Icon name="community" size={18} />
-      <span className="small muted">Community für @{handle}:</span>
-      <select className="select" style={{ width: 'auto', minWidth: 180, padding: '6px 10px' }} value={value ?? ''} onChange={(e) => onChange(e.target.value)} aria-label="Community">
-        <option value="">– auswählen –</option>
+      <Icon name={channel ? 'video' : 'community'} size={18} />
+      <span className="small muted">
+        {channel ? 'Kanal' : 'Community'} für @{handle}:
+      </span>
+      <select
+        className="select"
+        style={{ width: 'auto', minWidth: 180, padding: '6px 10px' }}
+        value={value ?? ''}
+        onChange={(e) => onChange(e.target.value)}
+        aria-label={channel ? 'Kanal' : 'Community'}
+      >
+        <option value="">{channel ? `${list[0]?.title ?? 'Standardkanal'} (Standard)` : '– auswählen –'}</option>
         {selected === undefined && value && <option value={value}>Ausgewählt</option>}
-        {list.map((c) => (
+        {(channel ? list.slice(1) : list).map((c) => (
           <option key={c.id} value={c.id}>
             {c.title} ({c.name})
           </option>
         ))}
       </select>
-      <input className="input" style={{ width: 160, padding: '6px 10px' }} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Suchen …" aria-label="Community suchen" />
+      {!channel && (
+        <input className="input" style={{ width: 160, padding: '6px 10px' }} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Suchen …" aria-label="Community suchen" />
+      )}
     </div>
   );
 }

@@ -36,7 +36,11 @@ export function ScheduledPostsPage() {
   if (!account || !client?.getScheduledPosts) return <PageHeader back title="Geplante Beiträge" />;
 
   const cancel = async (p: UScheduledPost) => {
-    if (!(await confirm('Diesen geplanten Beitrag zurückziehen? Er wird dann nicht veröffentlicht.', 'Zurückziehen', true))) return;
+    const video = account.software === 'peertube';
+    const question = video
+      ? 'Dieses geplante Video löschen? Es wird dann nicht veröffentlicht und vom Server entfernt.'
+      : 'Diesen geplanten Beitrag zurückziehen? Er wird dann nicht veröffentlicht.';
+    if (!(await confirm(question, video ? 'Löschen' : 'Zurückziehen', true))) return;
     try {
       await client.cancelScheduledPost!(p.id);
       toast('Geplanter Beitrag zurückgezogen', 'success');

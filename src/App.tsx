@@ -121,10 +121,7 @@ function NativeIntegration() {
   // Report the first rendered screen to the shell: it shows the window, which
   // starts hidden, and ends the start-up self test in CI. Waiting two frames
   // makes sure the screen has actually been painted; the timer covers web
-  // views that do not run animation frames while their window is hidden
-  // (WebKit on Linux and macOS). On Windows the window is already on screen,
-  // cloaked, so animation frames do run there and the timer is only a
-  // safety net.
+  // views that do not run animation frames while their window is hidden.
   useEffect(() => {
     let done = false;
     const report = () => {
@@ -133,7 +130,7 @@ function NativeIntegration() {
       native?.ready(pageBackground()).catch(() => undefined);
     };
     const frame = requestAnimationFrame(() => requestAnimationFrame(report));
-    const timer = setTimeout(report, /Windows/.test(navigator.userAgent) ? 2000 : 250);
+    const timer = setTimeout(report, 250);
     return () => {
       cancelAnimationFrame(frame);
       clearTimeout(timer);

@@ -63,6 +63,12 @@ export interface NetworkClient {
   dislike?(post: UPost, on: boolean): Promise<void>;
   /** Nostr: Lightning invoice for a zap of `sats` to the post's author. */
   zap?(post: UPost, sats: number, comment?: string): Promise<string>;
+  /** PeerTube: tells the server how far the user has watched (views, history, resume position). */
+  reportWatching?(videoId: string, seconds: number, seek?: boolean): Promise<void>;
+  /** PeerTube: the user's playlists that contain a video (list IDs). */
+  getPlaylistsOf?(post: UPost): Promise<string[]>;
+  /** PeerTube: adds a video to a playlist or removes it. */
+  setInPlaylist?(listId: string, post: UPost, inList: boolean): Promise<void>;
   /** Communities (Lemmy) for the composer. */
   getCommunities?(query?: string): Promise<{ id: string; name: string; title: string; icon?: string }[]>;
   /** Feed sources that can be subscribed to (Lemmy communities). */

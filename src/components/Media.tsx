@@ -5,6 +5,7 @@ import { useSettings } from '../state/settings';
 import { useUi } from '../state/ui';
 import { usePlayer } from '../state/player';
 import { formatDuration } from '../lib/time';
+import { getClient } from '../api/registry';
 
 /**
  * HLS playback (Bluesky, Skylight and PeerTube videos are HLS streams).
@@ -63,6 +64,44 @@ export function useHls(video: HTMLVideoElement | null, media: UMedia, active: bo
   }, [video, media.url, media.hls, active, onFatal]);
 }
 
+/**
+ * Resume position and watch reporting (PeerTube): jumps to where the user
+ * stopped last time and tells the server every 10 seconds how far they have
+ * watched, which counts the view and fills the watch history. Muted autoplay
+ * is not counted as watching.
+ */
+function useWatchProgress(video: HTMLVideoElement | null, watch: UMedia['watch']) {
+  useEffect(() => {
+    if (!video || !watch) return;
+    const report = (seek?: boolean) => {
+      if (video.muted && !seek) return;
+      getClient(watch.sourceId)
+        .reportWatching?.(watch.videoId, video.currentTime, seek)
+        .catch(() => undefined);
+    };
+    let resumed = false;
+    const onMeta = () => {
+      if (resumed || !watch.startAt) return;
+      resumed = true;
+      // Close to the end: start from the beginning instead.
+      if (Number.isFinite(video.duration) && watch.startAt < video.duration - 10) video.currentTime = watch.startAt;
+    };
+    const onSeeked = () => report(true);
+    const onPause = () => report();
+    video.addEventListener('loadedmetadata', onMeta);
+    video.addEventListener('seeked', onSeeked);
+    video.addEventListener('pause', onPause);
+    if (video.readyState >= 1) onMeta();
+    const timer = setInterval(() => !video.paused && report(), 10_000);
+    return () => {
+      clearInterval(timer);
+      video.removeEventListener('loadedmetadata', onMeta);
+      video.removeEventListener('seeked', onSeeked);
+      video.removeEventListener('pause', onPause);
+    };
+  }, [video, watch]);
+}
+
 const MEDIA_ERRORS: Record<number, string> = {
   1: 'abgebrochen',
   2: 'Netzwerkfehler',
@@ -83,6 +122,7 @@ export function VideoPlayer({ media, inLightbox, link }: { media: UMedia; inLigh
   const isGif = media.type === 'gifv';
   const onFatal = useCallback((msg: string) => setError(`Stream konnte nicht geladen werden (${msg})`), []);
   useHls(el, media, activated, onFatal);
+  useWatchProgress(el, media.watch);
 
   useEffect(() => {
     if (!el || inLightbox) return;
@@ -136,6 +176,8 @@ export function VideoPlayer({ media, inLightbox, link }: { media: UMedia; inLigh
           playsInline
           autoPlay={inLightbox}
           preload="metadata"
+          // Subtitles from another server need CORS (PeerTube serves them with it).
+          crossOrigin={media.captions?.length ? 'anonymous' : undefined}
           aria-label={media.alt || 'Video'}
           style={inLightbox ? { maxHeight: '100%' } : { height: '100%', objectFit: 'contain' }}
           onError={(e) => {
@@ -151,7 +193,9 @@ export function VideoPlayer({ media, inLightbox, link }: { media: UMedia; inLigh
               else v.pause();
             }
           }}
-        />
+        >
+          {media.captions?.map((c) => <track key={c.url} kind="subtitles" src={c.url} srcLang={c.lang} label={c.label} />)}
+        </video>
       ) : (
         <button
           className="video-poster-btn"

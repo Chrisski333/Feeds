@@ -262,6 +262,13 @@ function buildRoutes() {
     empty: JSON.stringify({ total: 1, data: [] }),
   };
   r['tube.test/api/v1/users/me/notifications'] = J({ total: 0, data: [] });
+  r['tube.test/api/v1/accounts/ich/video-playlists'] = J({
+    total: 2,
+    data: [
+      { id: 9, type: { id: 2 }, displayName: 'Watch later', videosLength: 0 },
+      { id: 12, type: { id: 1 }, displayName: 'Bergtouren', videosLength: 3, thumbnailPath: '/static/thumbnails/touren-200x120.svg' },
+    ],
+  });
   r['tube.test/api/v1/config'] = J({ live: { enabled: true, allowReplay: true, maxDuration: 3 * 3600 * 1000 } });
   r['tube.test/api/v1/users/me'] = J({ id: 42, username: 'ich', videoChannels: [{ id: 7, name: 'ich_channel', displayName: 'Mein Kanal' }] });
   r['tube.test/api/v1/users/me/videos'] = J({ total: 1, data: [{ uuid: 'live-uuid' }] });
@@ -960,6 +967,13 @@ await run('netzwerke', { width: 1360, height: 900 }, 'light', async (page) => {
   await page.getByText('rtmp://tube.test:1935/live').first().waitFor();
   await page.getByText('wartet auf deinen Stream').first().waitFor();
   await shot(page, '16c-peertube-livestreams');
+
+  // PeerTube: playlists appear as lists
+  await go(page, '/lists');
+  await page.getByText('Bergtouren').first().waitFor();
+  await page.getByText('Später ansehen').first().waitFor();
+  await page.getByText(/Playlist · 3 Videos/).first().waitFor();
+  await shot(page, '16d-peertube-playlists');
 
   // Add account: every network can be chosen
   await go(page, '/accounts/add');

@@ -339,43 +339,6 @@ pub fn is_app_url(url: &url::Url) -> bool {
     }
 }
 
-/// Stops the interface from rendering while the main window is minimized
-/// (Windows).
-///
-/// Chromium's own occlusion detection (`CalculateNativeWinOcclusion`) would
-/// do this, but it has to stay switched off: it also treats the window as
-/// hidden while it is cloaked at start-up and then leaves it unpainted (see
-/// `WEBVIEW2_ARGS`). Browser arguments are fixed for the lifetime of the
-/// WebView2 environment, so it cannot be switched back on after the start.
-/// Instead the webview is hidden while the window is minimized, as Microsoft
-/// recommends for WebView2 hosts: the page then counts as hidden
-/// (`document.hidden`), animations and video frames stop and timers are
-/// throttled, while sound keeps playing.
-#[cfg(windows)]
-pub fn pause_when_minimized(window: &tauri::WebviewWindow) {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static PAUSED: AtomicBool = AtomicBool::new(false);
-    let w = window.clone();
-    window.on_window_event(move |event| {
-        // Windows reports a minimized window with a size of 0 × 0.
-        if let tauri::WindowEvent::Resized(size) = event {
-            let minimized = size.width == 0 && size.height == 0;
-            if PAUSED.swap(minimized, Ordering::SeqCst) == minimized {
-                return;
-            }
-            let webview: &tauri::Webview = w.as_ref();
-            let result = if minimized {
-                webview.hide()
-            } else {
-                webview.show()
-            };
-            if let Err(e) = result {
-                log::warn!("could not change webview visibility: {e}");
-            }
-        }
-    });
-}
-
 /// Opens an http(s) or mailto link in the default browser or mail program,
 /// a `lightning:` payment request (Nostr zaps) in the Lightning wallet, or a
 /// `nostrconnect:` link (NIP-46 sign-in) in the Nostr signer app.
