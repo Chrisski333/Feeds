@@ -24,6 +24,18 @@ mod updates;
 
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
+/// Browser arguments for every WebView2 instance (Windows). WebView2
+/// (Chromium) stops painting windows it considers occluded, and a cloaked
+/// window counts as one: without `CalculateNativeWinOcclusion` disabled the
+/// first screen would only be painted after the main window was uncloaked,
+/// which shows up as a short white flash. The other features are the ones wry
+/// disables by default (mini menu, PDF menu, SmartScreen). All web views
+/// sharing a data folder must use the same arguments, so the sign-in window
+/// passes them too.
+#[cfg(windows)]
+pub(crate) const WEBVIEW2_ARGS: &str =
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion";
+
 /// Label of the one and only main window.
 pub const MAIN_WINDOW: &str = "main";
 
@@ -174,6 +186,10 @@ fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
                 platform::open_in_browser(&popup_app, url.as_str());
                 tauri::webview::NewWindowResponse::Deny
             });
+        #[cfg(windows)]
+        {
+            builder = builder.additional_browser_args(WEBVIEW2_ARGS);
+        }
         // Paint the window in the page colour of the last start (light or
         // dark theme) rather than white until the interface has rendered.
         if let Some([r, g, b]) = platform::window_background(app) {

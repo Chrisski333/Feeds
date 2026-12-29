@@ -1,10 +1,11 @@
 import { ScrollChips } from '../lib/hscroll';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { UProfile, UProfileDetails } from '../api/types';
 import type { AuthorFeedFilter } from '../api/client';
-import { apiFamily, getClient, isMastodon } from '../api/registry';
+import { apiFamily, getClient, isMastodon, isNostr } from '../api/registry';
+import type { NostrProfileLinks } from '../api/nostr';
 import { Icon } from '../icons/Icon';
 import { useAccounts } from '../state/accounts';
 import { errorMessage, toast, useUi } from '../state/ui';
@@ -348,6 +349,13 @@ function EditProfileSimple({ accountId, profile, onClose }: { accountId: string;
   const [avatar, setAvatar] = useState<File>();
   const [banner, setBanner] = useState<File>();
   const [busy, setBusy] = useState(false);
+  // Nostr: NIP-05 address, website and Lightning address (for zaps).
+  const nostr = isNostr(client) ? client : undefined;
+  const [links, setLinks] = useState<NostrProfileLinks>();
+  useEffect(() => {
+    nostr?.getProfileLinks().then(setLinks, () => setLinks({ nip05: '', website: '', lud16: '' }));
+  }, [nostr]);
+  const setLink = (patch: Partial<NostrProfileLinks>) => setLinks((l) => ({ nip05: '', website: '', lud16: '', ...l, ...patch }));
   return (
     <Modal
       title="Profil bearbeiten"
@@ -359,7 +367,8 @@ function EditProfileSimple({ accountId, profile, onClose }: { accountId: string;
           onClick={async () => {
             setBusy(true);
             try {
-              await client.updateProfile({ displayName: name, description: bio, avatar, banner });
+              if (nostr) await nostr.updateProfile({ displayName: name, description: bio, avatar, banner, links });
+              else await client.updateProfile({ displayName: name, description: bio, avatar, banner });
               toast('Profil gespeichert', 'success');
               onClose();
             } catch (e) {
@@ -383,6 +392,22 @@ function EditProfileSimple({ accountId, profile, onClose }: { accountId: string;
           <label htmlFor="pf-bio">Beschreibung</label>
           <textarea id="pf-bio" className="textarea" value={bio} onChange={(e) => setBio(e.target.value)} rows={5} />
         </div>
+        {nostr && (
+          <>
+            <div className="field">
+              <label htmlFor="pf-nip05">Nostr-Adresse (NIP-05)</label>
+              <input id="pf-nip05" className="input" value={links?.nip05 ?? ''} onChange={(e) => setLink({ nip05: e.target.value })} placeholder="name@domain.de" disabled={!links} />
+            </div>
+            <div className="field">
+              <label htmlFor="pf-web">Website</label>
+              <input id="pf-web" className="input" value={links?.website ?? ''} onChange={(e) => setLink({ website: e.target.value })} placeholder="https://…" disabled={!links} />
+            </div>
+            <div className="field">
+              <label htmlFor="pf-ln">Lightning-Adresse (für Zaps)</label>
+              <input id="pf-ln" className="input" value={links?.lud16 ?? ''} onChange={(e) => setLink({ lud16: e.target.value })} placeholder="name@wallet.de" disabled={!links} />
+            </div>
+          </>
+        )}
       </div>
     </Modal>
   );
@@ -591,8 +616,16 @@ export function TagPage() {
   const client = account ? getClient(accountId) : undefined;
   const info = useQuery({
     queryKey: ['tagInfo', accountId, name],
-    queryFn: () => (client && isMastodon(client) ? client.getHashtagInfo(name) : Promise.resolve(null)),
-    enabled: !!client && isMastodon(client),
+    queryFn: async () => {
+      if (client && isMastodon(client)) return client.getHashtagInfo(name);
+      // Other networks (Nostr): only whether the user follows the hashtag.
+      if (client?.getFollowedHashtags) {
+        const tags = await client.getFollowedHashtags();
+        return { following: tags.some((t) => t.toLowerCase() === name.toLowerCase()), uses: 0 };
+      }
+      return null;
+    },
+    enabled: !!client && (isMastodon(client) || !!client.getFollowedHashtags),
   });
   const sources = useMemo(() => [{ key: `tag:${accountId}:${name}`, fetch: (c?: string) => getClient(accountId).getHashtagFeed(name, c) }], [accountId, name]);
   if (!account || !client) return <PageHeader back title={`#${name}`} />;

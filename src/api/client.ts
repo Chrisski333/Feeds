@@ -61,6 +61,8 @@ export interface NetworkClient {
   like(post: UPost): Promise<string | undefined>;
   /** Negative vote (Lemmy, PeerTube). */
   dislike?(post: UPost, on: boolean): Promise<void>;
+  /** Nostr: Lightning invoice for a zap of `sats` to the post's author. */
+  zap?(post: UPost, sats: number, comment?: string): Promise<string>;
   /** Communities (Lemmy) for the composer. */
   getCommunities?(query?: string): Promise<{ id: string; name: string; title: string; icon?: string }[]>;
   /** Feed sources that can be subscribed to (Lemmy communities). */

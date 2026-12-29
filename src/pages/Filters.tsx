@@ -32,6 +32,8 @@ async function run(fn: () => Promise<unknown>, ok?: string) {
 
 export function MutedWordsTab({ accountId }: { accountId: string }) {
   const client = getClient(accountId);
+  // Nostr mute lists (NIP-51) know neither expiry dates nor exceptions.
+  const nostr = client.account.protocol === 'nostr';
   const q = useQuery({ queryKey: ['mutedWords', accountId], queryFn: () => client.getMutedWords!() });
   const [value, setValue] = useState('');
   const [tagsOnly, setTagsOnly] = useState(false);
@@ -44,8 +46,8 @@ export function MutedWordsTab({ accountId }: { accountId: string }) {
     const word: UMutedWord = {
       value: v,
       targets: tagsOnly ? ['tag'] : ['content', 'tag'],
-      excludeFollowing,
-      expiresAt: duration ? new Date(Date.now() + duration * 1000).toISOString() : undefined,
+      excludeFollowing: !nostr && excludeFollowing,
+      expiresAt: !nostr && duration ? new Date(Date.now() + duration * 1000).toISOString() : undefined,
     };
     if (await run(() => client.addMutedWord!(word), `„${v}“ stummgeschaltet`)) {
       setValue('');
@@ -58,8 +60,10 @@ export function MutedWordsTab({ accountId }: { accountId: string }) {
       <div className="info-box">
         <Icon name="mute" size={20} />
         <div className="small">
-          Beiträge mit diesen Wörtern oder Hashtags werden in Feeds ausgeblendet und in Unterhaltungen eingeklappt. Die Liste wird in deinem Konto
-          gespeichert und gilt auch in der Bluesky-App und in Skylight.
+          Beiträge mit diesen Wörtern oder Hashtags werden in Feeds ausgeblendet und in Unterhaltungen eingeklappt.{' '}
+          {nostr
+            ? 'Die Liste wird in deiner Nostr-Stummschaltliste auf deinen Relays gespeichert und gilt auch in anderen Nostr-Apps.'
+            : 'Die Liste wird in deinem Konto gespeichert und gilt auch in der Bluesky-App und in Skylight.'}
         </div>
       </div>
       <div className="section">
@@ -75,16 +79,20 @@ export function MutedWordsTab({ accountId }: { accountId: string }) {
             Nur Hashtags
           </button>
         </div>
-        <div className="chips mt">
-          {DURATIONS.map((d) => (
-            <button key={d.label} className={`chip${duration === d.seconds ? ' active' : ''}`} onClick={() => setDuration(d.seconds)}>
-              {d.label}
-            </button>
-          ))}
-        </div>
-        <label className="row mt small">
-          <Switch checked={excludeFollowing} onChange={setExcludeFollowing} label="Personen, denen ich folge, ausnehmen" /> Personen, denen ich folge, ausnehmen
-        </label>
+        {!nostr && (
+          <div className="chips mt">
+            {DURATIONS.map((d) => (
+              <button key={d.label} className={`chip${duration === d.seconds ? ' active' : ''}`} onClick={() => setDuration(d.seconds)}>
+                {d.label}
+              </button>
+            ))}
+          </div>
+        )}
+        {!nostr && (
+          <label className="row mt small">
+            <Switch checked={excludeFollowing} onChange={setExcludeFollowing} label="Personen, denen ich folge, ausnehmen" /> Personen, denen ich folge, ausnehmen
+          </label>
+        )}
         <button className="btn primary mt" onClick={add} disabled={!value.trim()}>
           <Icon name="plus" size={16} /> Hinzufügen
         </button>

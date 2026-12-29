@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import * as nip19 from 'nostr-tools/nip19';
 import { finalizeEvent, getPublicKey } from 'nostr-tools/pure';
+import * as nip49 from 'nostr-tools/nip49';
 import { parseContent, tagsForText, imetaOf, shortNpub } from '../api/nostr-content';
 import { NostrClient, bytesToHex, hexToBytes, newKeyPair, normalizeRelay, parseKey } from '../api/nostr';
 import { apiFamily, networkLabel } from '../api/registry';
@@ -34,6 +35,13 @@ describe('Nostr: Schlüssel und Relays', () => {
     expect(parseKey(bytesToHex(SK).toUpperCase()).pubkey).toBe(PK);
     expect(parseKey(`nostr:${nip19.npubEncode(PK)}`)).toEqual({ pubkey: PK });
     expect(() => parseKey('hallo')).toThrow(/gültiger Nostr-Schlüssel/);
+  });
+
+  it('liest passwortgeschützte Schlüssel (NIP-49)', () => {
+    const ncryptsec = nip49.encrypt(SK, 'geheim', 8);
+    expect(parseKey(ncryptsec, 'geheim')).toEqual({ pubkey: PK, secretKey: bytesToHex(SK) });
+    expect(() => parseKey(ncryptsec)).toThrow(/Passwort geschützt/);
+    expect(() => parseKey(ncryptsec, 'falsch')).toThrow(/Passwort .* falsch/);
   });
 
   it('erzeugt gültige neue Schlüssel', () => {
@@ -129,5 +137,47 @@ describe('Nostr: Beiträge', () => {
     const ro = new NostrClient({ ...account, nostr: { pubkey: PK, relays: [] } });
     expect(ro.features.directMessages).toBe('none');
     expect(() => (ro as any).key).toThrow(/nur zum Lesen/);
+  });
+
+  it('zeigt Bilder (NIP-68), Videos (NIP-71) und Artikel (NIP-23)', () => {
+    const picture = sign('Sonnenuntergang', [['imeta', 'url https://img.example/a.jpg', 'm image/jpeg', 'dim 800x600', 'alt Abendhimmel']], 20);
+    const p = c.toPost(picture);
+    expect(p.media).toEqual([expect.objectContaining({ type: 'image', url: 'https://img.example/a.jpg', alt: 'Abendhimmel', width: 800 })]);
+    const video = sign('', [['title', 'Mein Film'], ['imeta', 'url https://v.example/film', 'm video/mp4']], 21);
+    expect(c.toPost(video)).toMatchObject({ title: 'Mein Film', media: [expect.objectContaining({ type: 'video' })] });
+    const article = sign('# Überschrift\n\nEin **langer** [Text](https://x.example).', [['d', 'artikel'], ['title', 'Mein Artikel'], ['image', 'https://img.example/b.jpg']], 30023);
+    const a = c.toPost(article);
+    expect(a.title).toBe('Mein Artikel');
+    expect(a.content.text).toBe('Überschrift Ein langer Text.');
+    expect(a.card).toMatchObject({ title: 'Mein Artikel', image: 'https://img.example/b.jpg' });
+    expect(a.card.url).toMatch(/^https:\/\/njump\.me\/naddr1/);
+  });
+
+  it('zählt Umfrage-Stimmen (NIP-88)', () => {
+    const poll = sign('Lieblingsfarbe?', [['option', 'r', 'Rot'], ['option', 'b', 'Blau'], ['polltype', 'singlechoice'], ['endsAt', '1760001000']], 1068);
+    const vote = (pk: string, choice: string, at: number) => ({ pubkey: pk, created_at: at, kind: 1018, tags: [['e', poll.id], ['response', choice]] });
+    // The newest vote per person counts; only the first answer of a single-choice poll.
+    const result = c.pollOf(poll, [vote(OTHER, 'b', 1760000500), { ...vote(PK, 'r', 1760000600), tags: [['e', poll.id], ['response', 'r'], ['response', 'b']] }]);
+    expect(result).toMatchObject({ multiple: false, votesCount: 2, votersCount: 2, voted: true, ownVotes: [0], expired: true });
+    expect(result.options).toEqual([
+      { title: 'Rot', votes: 1 },
+      { title: 'Blau', votes: 1 },
+    ]);
+  });
+
+  it('blendet Beiträge mit stummgeschalteten Wörtern aus (NIP-51)', () => {
+    c.viewer = { bookmarks: new Set(), pins: new Set(), mutes: { people: new Set(), words: [{ value: 'spoiler', targets: ['content', 'tag'] }], threads: new Set() } };
+    const other = finalizeEvent({ kind: 1, content: 'Großer Spoiler zur Serie', tags: [], created_at: 1_760_000_000 }, hexToBytes('1'.repeat(64)));
+    expect(c.toPost(other).hideReason).toBe('Stummgeschaltetes Wort: „spoiler“');
+    // Own posts are never hidden.
+    expect(c.toPost(sign('Mein Spoiler')).hideReason).toBeUndefined();
+    c.viewer = { bookmarks: new Set([other.id]), pins: new Set(), mutes: { people: new Set(), words: [], threads: new Set([other.id]) } };
+    expect(c.toPost(other).viewer).toMatchObject({ bookmarked: true, threadMuted: true });
+  });
+
+  it('legt stummgeschaltete Wörter und Hashtags als Tags an', () => {
+    expect(c.mutedWordTag({ value: 'Spoiler', targets: ['content', 'tag'] })).toEqual(['word', 'spoiler']);
+    expect(c.mutedWordTag({ value: '#Politik', targets: ['content', 'tag'] })).toEqual(['t', 'politik']);
+    expect(c.mutedWordTag({ value: 'Sport', targets: ['tag'] })).toEqual(['t', 'sport']);
   });
 });

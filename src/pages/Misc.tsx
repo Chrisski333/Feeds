@@ -44,7 +44,7 @@ export function ModerationPage() {
             { id: 'mutes', label: 'Stummgeschaltet' },
             { id: 'blocks', label: 'Blockiert' },
             ...(client.getFollowRequests ? [{ id: 'requests', label: 'Folgeanfragen' }] : []),
-            ...(bsky && client.getMutedWords ? [{ id: 'words', label: 'Wörter' }] : []),
+            ...((bsky || client.account.protocol === 'nostr') && client.getMutedWords ? [{ id: 'words', label: 'Wörter' }] : []),
             ...(client.getFilters ? [{ id: 'filters', label: 'Filter' }] : []),
             ...(bsky && client.getLabelers ? [{ id: 'labelers', label: 'Labeler' }] : []),
             ...(bsky && client.getModListSubscriptions ? [{ id: 'modlists', label: 'Listen' }] : []),

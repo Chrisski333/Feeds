@@ -81,6 +81,10 @@ export function isMisskey(c: NetworkClient): c is MisskeyClient {
   return c instanceof MisskeyClient;
 }
 
+export function isNostr(c: NetworkClient): c is NostrClient {
+  return c instanceof NostrClient;
+}
+
 /** Network name for display. */
 export function networkLabel(a: Pick<Account, 'software' | 'protocol'>): string {
   const names: Record<string, string> = {

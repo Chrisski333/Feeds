@@ -3,6 +3,7 @@ import { getClient } from '../api/registry';
 import { useOverrides } from '../state/overrides';
 import { errorMessage, toast } from '../state/ui';
 import { useRss } from '../state/rss';
+import { native } from './native';
 
 const patch = (key: string, o: Parameters<ReturnType<typeof useOverrides.getState>['patch']>[1]) => useOverrides.getState().patch(key, o);
 
@@ -136,6 +137,29 @@ export async function muteThread(post: UPost) {
     await client.muteThread?.(post, mute);
     patch(post.key, { viewer: { threadMuted: mute } });
     toast(mute ? 'Unterhaltung stummgeschaltet' : 'Stummschaltung aufgehoben', 'success');
+  } catch (e) {
+    toast(errorMessage(e), 'error');
+  }
+}
+
+/**
+ * Nostr: asks the author's Lightning service for an invoice and hands it to
+ * the user's Lightning wallet (`lightning:` link). Payment happens there.
+ */
+export async function zapPost(post: UPost, sats: number, comment?: string) {
+  const client = getClient(post.sourceId);
+  try {
+    if (!client.zap) throw new Error('Zaps sind in diesem Netzwerk nicht möglich.');
+    const invoice = await client.zap(post, sats, comment);
+    const link = `lightning:${invoice}`;
+    if (native) await native.openExternal(link);
+    else window.open(link, '_blank');
+    try {
+      await navigator.clipboard.writeText(invoice);
+    } catch {
+      /* clipboard not available */
+    }
+    toast(`Rechnung über ${sats.toLocaleString('de-DE')} Sats an deine Lightning-Wallet übergeben (auch in die Zwischenablage kopiert).`, 'success');
   } catch (e) {
     toast(errorMessage(e), 'error');
   }

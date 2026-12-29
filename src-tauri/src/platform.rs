@@ -339,9 +339,10 @@ pub fn is_app_url(url: &url::Url) -> bool {
     }
 }
 
-/// Opens an http(s) or mailto link in the default browser or mail program.
+/// Opens an http(s) or mailto link in the default browser or mail program,
+/// or a `lightning:` payment request (Nostr zaps) in the Lightning wallet.
 pub fn open_in_browser(app: &AppHandle, url: &str) {
-    let allowed = ["https://", "http://", "mailto:"]
+    let allowed = ["https://", "http://", "mailto:", "lightning:"]
         .iter()
         .any(|p| url.starts_with(p));
     if !allowed {

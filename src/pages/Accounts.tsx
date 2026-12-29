@@ -597,6 +597,8 @@ function NostrLogin({ initialRelays }: { initialRelays: string }) {
   const [relays, setRelays] = useState((initialRelays ? initialRelays.split(/\s+/) : DEFAULT_RELAYS).join('\n'));
   const [created, setCreated] = useState<{ nsec: string; npub: string } | null>(null);
   const [name, setName] = useState('');
+  const [password, setPassword] = useState('');
+  const encrypted = key.trim().startsWith('ncryptsec1');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const readOnly = /^\s*(nostr:)?(npub|nprofile)1/i.test(key);
@@ -608,7 +610,7 @@ function NostrLogin({ initialRelays }: { initialRelays: string }) {
         setBusy(true);
         setError(null);
         try {
-          const data = await loginNostr(key, relays.split(/[\s,]+/));
+          const data = await loginNostr(key, relays.split(/[\s,]+/), encrypted ? password : undefined);
           if (created && name.trim()) {
             data.displayName = name.trim();
           }
@@ -638,7 +640,7 @@ function NostrLogin({ initialRelays }: { initialRelays: string }) {
           type="password"
           autoComplete="off"
           spellCheck={false}
-          placeholder="nsec1… oder npub1…"
+          placeholder="nsec1…, ncryptsec1… oder npub1…"
           value={key}
           onChange={(e) => setKey(e.target.value)}
           required
@@ -646,9 +648,16 @@ function NostrLogin({ initialRelays }: { initialRelays: string }) {
         <span className="hint">
           {readOnly
             ? 'Mit einem öffentlichen Schlüssel (npub) kannst du nur lesen. Zum Schreiben den privaten Schlüssel (nsec) verwenden.'
-            : 'Privater Schlüssel (nsec) zum Lesen und Schreiben oder öffentlicher Schlüssel (npub) nur zum Lesen.'}
+            : 'Privater Schlüssel (nsec, auch passwortgeschützt als ncryptsec) zum Lesen und Schreiben oder öffentlicher Schlüssel (npub) nur zum Lesen.'}
         </span>
       </div>
+      {encrypted && (
+        <div className="field">
+          <label htmlFor="nostr-password">Passwort des Schlüssels</label>
+          <input id="nostr-password" className="input" type="password" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} required />
+          <span className="hint">Der Schlüssel wird nur auf diesem Gerät entschlüsselt (NIP-49).</span>
+        </div>
+      )}
       {!created && (
         <button
           type="button"

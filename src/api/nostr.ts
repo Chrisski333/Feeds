@@ -5,22 +5,31 @@
  * stored on relays (WebSocket servers). The app signs events locally with the
  * secret key and talks to the account's relays directly. Supported:
  * - NIP-01 notes (kind 1), profiles (kind 0), NIP-02 follow lists (kind 3)
- * - NIP-10 replies and threads, NIP-18 reposts (kind 6) and quotes (`q` tags)
+ * - NIP-10 replies and threads, NIP-18 reposts (kinds 6 and 16) and quotes
  * - NIP-25 reactions (kind 7) as likes, NIP-09 deletions (kind 5)
  * - NIP-27 references in the text, NIP-92 media descriptions (`imeta`)
+ * - NIP-23 long-form articles (30023), NIP-68 pictures (20), NIP-71 videos (21, 22)
+ * - NIP-88 polls (1068) with votes (1018)
  * - NIP-36 content warnings, NIP-56 reports (kind 1984)
- * - NIP-51 lists: mutes (10000), bookmarks (10003), follow sets (30000)
+ * - NIP-51 lists: mutes with people, words, hashtags and threads (10000),
+ *   pins (10001), bookmarks (10003), followed hashtags (10015), follow sets (30000)
+ * - NIP-57 zaps: received zaps in notifications, sending zaps to a Lightning wallet
  * - NIP-65 relay lists (10002) at sign-in, NIP-50 search on search relays
- * - NIP-17 private direct messages (gift-wrapped, NIP-44 encrypted)
+ * - NIP-17 private direct messages (gift-wrapped, NIP-44 encrypted) and
+ *   reading and answering older NIP-04 messages (kind 4)
+ * - NIP-05 addresses, NIP-49 password-protected keys (ncryptsec) at sign-in
  * - Blossom (BUD-02) media uploads
  * Accounts added with only a public key (npub) are read-only.
  */
 import { SimplePool } from 'nostr-tools/pool';
 import { finalizeEvent, getPublicKey, generateSecretKey, type Event, type EventTemplate } from 'nostr-tools/pure';
 import type { Filter } from 'nostr-tools/filter';
+import * as nip04 from 'nostr-tools/nip04';
 import * as nip10 from 'nostr-tools/nip10';
 import * as nip17 from 'nostr-tools/nip17';
 import * as nip19 from 'nostr-tools/nip19';
+import * as nip49 from 'nostr-tools/nip49';
+import * as nip57 from 'nostr-tools/nip57';
 import type { AuthorFeedFilter, ClientFeatures, NetworkClient, SearchKind } from './client';
 import { NotSupportedError } from './client';
 import type {
@@ -34,15 +43,18 @@ import type {
   UConversation,
   UList,
   UMessage,
+  UMutedWord,
   UNotification,
+  UPoll,
   UPost,
   UProfile,
   UThread,
   UThreadNode,
   UTrend,
 } from './types';
-import { parseContent, shortNpub, tagsForText } from './nostr-content';
+import { imetaOf, mediaFrom, mediaType, parseContent, shortNpub, tagsForText } from './nostr-content';
 import { detectEmbed } from '../lib/embeds';
+import { matchMutedWord, type MutedWordRule } from '../lib/mutedWords';
 
 /** Relays used when an account has none of its own. */
 export const DEFAULT_RELAYS = ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.primal.net', 'wss://relay.nostr.band'];
@@ -50,6 +62,16 @@ export const DEFAULT_RELAYS = ['wss://relay.damus.io', 'wss://nos.lol', 'wss://r
 export const SEARCH_RELAYS = ['wss://relay.nostr.band', 'wss://search.nos.today'];
 /** Media server for uploads (Blossom). */
 export const DEFAULT_MEDIA_SERVER = 'https://blossom.primal.net';
+
+/**
+ * Event kinds shown as posts: notes, pictures (NIP-68), videos (NIP-71),
+ * polls (NIP-88) and long-form articles (NIP-23).
+ */
+const POST_KINDS = [1, 20, 21, 22, 1068, 30023];
+/** Posts plus reposts (kind 6 for notes, kind 16 for everything else). */
+const FEED_KINDS = [...POST_KINDS, 6, 16];
+const REPOST_KINDS = new Set([6, 16]);
+const isPostKind = (kind: number) => POST_KINDS.includes(kind);
 
 /** How long to wait for relays to answer a query. */
 const MAX_WAIT = 4000;
@@ -82,8 +104,19 @@ const HEX64 = /^[0-9a-f]{64}$/i;
  * Reads a key as typed by the user: `nsec1…` or a 64-digit hex secret key
  * (full access), or `npub1…` / `nprofile1…` (read only).
  */
-export function parseKey(input: string): { pubkey: string; secretKey?: string } {
+export function parseKey(input: string, password?: string): { pubkey: string; secretKey?: string } {
   const value = input.trim().replace(/^nostr:/, '');
+  if (value.startsWith('ncryptsec1')) {
+    // NIP-49: secret key protected with a password.
+    if (!password) throw new Error('Dieser Schlüssel ist mit einem Passwort geschützt. Bitte gib das Passwort ein.');
+    let sk: Uint8Array;
+    try {
+      sk = nip49.decrypt(value, password);
+    } catch {
+      throw new Error('Das Passwort für den verschlüsselten Schlüssel ist falsch.');
+    }
+    return { pubkey: getPublicKey(sk), secretKey: bytesToHex(sk) };
+  }
   if (HEX64.test(value)) {
     const secretKey = value.toLowerCase();
     return { pubkey: getPublicKey(hexToBytes(secretKey)), secretKey };
@@ -92,7 +125,7 @@ export function parseKey(input: string): { pubkey: string; secretKey?: string } 
   try {
     decoded = nip19.decode(value);
   } catch {
-    throw new Error('Das ist kein gültiger Nostr-Schlüssel (nsec1…, npub1… oder 64 Hex-Zeichen).');
+    throw new Error('Das ist kein gültiger Nostr-Schlüssel (nsec1…, ncryptsec1…, npub1… oder 64 Hex-Zeichen).');
   }
   if (decoded.type === 'nsec') return { pubkey: getPublicKey(decoded.data), secretKey: bytesToHex(decoded.data) };
   if (decoded.type === 'npub') return { pubkey: decoded.data };
@@ -130,7 +163,15 @@ interface Meta {
   nip05?: string;
   website?: string;
   lud16?: string;
+  lud06?: string;
   bot?: boolean;
+}
+
+/** Profile entries that can be edited besides name, description and images. */
+export interface NostrProfileLinks {
+  nip05: string;
+  website: string;
+  lud16: string;
 }
 
 function parseMeta(ev: Event | undefined): Meta {
@@ -151,8 +192,8 @@ function newest(events: Event[]): Event | undefined {
  * Signs in with a key. Adopts the person's own relay list (NIP-65) when it
  * can be found, so reading and publishing use the relays they normally use.
  */
-export async function loginNostr(key: string, relayInput: string[]): Promise<Omit<Account, 'id' | 'color' | 'addedAt'>> {
-  const { pubkey, secretKey } = parseKey(key);
+export async function loginNostr(key: string, relayInput: string[], password?: string): Promise<Omit<Account, 'id' | 'color' | 'addedAt'>> {
+  const { pubkey, secretKey } = parseKey(key, password);
   let relays = relayInput.map(normalizeRelay).filter((r): r is string => !!r);
   if (!relays.length) relays = [...DEFAULT_RELAYS];
   const lookup = [...new Set([...relays, ...DEFAULT_RELAYS])];
@@ -175,7 +216,7 @@ export async function loginNostr(key: string, relayInput: string[]): Promise<Omi
     displayName: meta.display_name || meta.displayName || meta.name || shortNpub(pubkey),
     avatar: meta.picture || undefined,
     nostr: { pubkey, secretKey, relays, mediaServer: DEFAULT_MEDIA_SERVER },
-    limits: { maxChars: 10000, maxMedia: 8, supportsQuotes: true, supportsEdit: false },
+    limits: { maxChars: 10000, maxMedia: 8, maxPollOptions: 10, supportsQuotes: true, supportsEdit: false },
   };
 }
 
@@ -245,6 +286,37 @@ interface Rumor {
   tags: string[][];
 }
 
+/** The user's mute list (NIP-51 kind 10000), split by entry type. */
+interface MuteState {
+  people: Set<string>;
+  words: MutedWordRule[];
+  threads: Set<string>;
+}
+
+/** Per-hydration view of the user's own lists, used by `toPost`. */
+interface ViewerState {
+  bookmarks: Set<string>;
+  pins: Set<string>;
+  mutes: MuteState;
+}
+
+/** Strips Markdown syntax well enough for a short plain-text preview. */
+function markdownPreview(md: string, max = 400): string {
+  const text = md
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/[*_`>~]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+}
+
+function firstTag(ev: { tags: string[][] }, name: string): string | undefined {
+  return ev.tags.find((t) => t[0] === name)?.[1];
+}
+
 export class NostrClient implements NetworkClient {
   readonly features: ClientFeatures;
   private readonly pubkey: string;
@@ -256,6 +328,8 @@ export class NostrClient implements NetworkClient {
   private metas = new Map<string, Meta>();
   private lists = new Map<string, { event?: Event; at: number }>();
   private dms?: { rumors: Rumor[]; at: number };
+  /** Own lists as of the last hydration (bookmarks, pins, mutes). */
+  private viewer: ViewerState = { bookmarks: new Set(), pins: new Set(), mutes: { people: new Set(), words: [], threads: new Set() } };
 
   constructor(public readonly account: Account) {
     const cred = account.nostr!;
@@ -267,13 +341,13 @@ export class NostrClient implements NetworkClient {
       visibility: false,
       contentWarning: true,
       selfLabels: false,
-      polls: false,
+      polls: !!this.secret,
       quotes: true,
       edit: false,
       bookmarks: true,
       threadgate: false,
       customFeeds: false,
-      hashtagsFollow: false,
+      hashtagsFollow: !!this.secret,
       translation: false,
       scheduled: false,
       directMessages: this.secret ? 'chat' : 'none',
@@ -360,7 +434,31 @@ export class NostrClient implements NetworkClient {
   }
 
   private async muted(): Promise<Set<string>> {
-    return new Set(tagValues(await this.ownList(10000).catch(() => undefined), 'p'));
+    return (await this.muteState()).people;
+  }
+
+  /** People, words, hashtags and threads on the user's mute list. */
+  private async muteState(): Promise<MuteState> {
+    const ev = await this.ownList(10000).catch(() => undefined);
+    return {
+      people: new Set(tagValues(ev, 'p')),
+      words: [
+        ...tagValues(ev, 'word').map((value) => ({ value, targets: ['content', 'tag'] })),
+        ...tagValues(ev, 't').map((value) => ({ value, targets: ['tag'] })),
+      ],
+      threads: new Set(tagValues(ev, 'e')),
+    };
+  }
+
+  /** Loads the lists that decide how posts are shown (bookmarked, pinned, muted). */
+  private async loadViewer(): Promise<ViewerState> {
+    const [mutes, bookmarks, pins] = await Promise.all([
+      this.muteState(),
+      this.secret ? this.ownList(10003).catch(() => undefined) : Promise.resolve(undefined),
+      this.ownList(10001).catch(() => undefined),
+    ]);
+    this.viewer = { mutes, bookmarks: new Set(tagValues(bookmarks, 'e')), pins: new Set(tagValues(pins, 'e')) };
+    return this.viewer;
   }
 
   // ---------------- Profiles ----------------
@@ -444,7 +542,7 @@ export class NostrClient implements NetworkClient {
   private async stats(ids: string[]): Promise<Map<string, Stats>> {
     const out = new Map<string, Stats>(ids.map((id) => [id, { replies: 0, reposts: 0, likes: 0 }]));
     if (!ids.length) return out;
-    const related = await this.query({ kinds: [1, 6, 7], '#e': ids, limit: 1500 }, this.relays, 2500).catch(() => []);
+    const related = await this.query({ kinds: [1, 6, 7, 16], '#e': ids, limit: 1500 }, this.relays, 2500).catch(() => []);
     for (const ev of related) {
       if (ev.kind === 1) {
         const parent = threadRefs(ev).parent;
@@ -455,7 +553,7 @@ export class NostrClient implements NetworkClient {
       const target = tagValues(ev, 'e').filter((id) => out.has(id)).pop();
       const s = target && out.get(target);
       if (!s) continue;
-      if (ev.kind === 6) {
+      if (REPOST_KINDS.has(ev.kind)) {
         s.reposts++;
         if (ev.pubkey === this.pubkey) s.reposted = ev.id;
       } else if (ev.content !== '-') {
@@ -470,7 +568,7 @@ export class NostrClient implements NetworkClient {
   private repostTarget(ev: Event): string | undefined {
     try {
       const inner = JSON.parse(ev.content) as Event;
-      if (inner?.id && inner.kind === 1 && typeof inner.content === 'string') {
+      if (inner?.id && isPostKind(inner.kind) && typeof inner.content === 'string') {
         if (!this.events.has(inner.id)) this.events.set(inner.id, inner);
         return inner.id;
       }
@@ -485,27 +583,31 @@ export class NostrClient implements NetworkClient {
    * reply to and quote, the authors' profiles and the counts.
    */
   private async hydrate(input: Event[], opts: { parents?: boolean } = {}): Promise<UPost[]> {
-    const muted = await this.muted();
-    const events = input.filter((e) => (e.kind === 1 || e.kind === 6) && !muted.has(e.pubkey));
-    const targets = events.filter((e) => e.kind === 6).map((e) => this.repostTarget(e)).filter((id): id is string => !!id);
+    const viewer = await this.loadViewer();
+    const muted = viewer.mutes.people;
+    const events = input.filter((e) => (isPostKind(e.kind) || REPOST_KINDS.has(e.kind)) && !muted.has(e.pubkey));
+    const targetOf = (e: Event) => (REPOST_KINDS.has(e.kind) ? this.events.get(this.repostTarget(e) ?? '') : e);
+    const targets = events.filter((e) => REPOST_KINDS.has(e.kind)).map((e) => this.repostTarget(e)).filter((id): id is string => !!id);
     await this.fetchEvents(targets);
-    const notes = events.map((e) => (e.kind === 6 ? this.events.get(this.repostTarget(e) ?? '') : e)).filter((e): e is Event => !!e && e.kind === 1);
+    const notes = events.map(targetOf).filter((e): e is Event => !!e && isPostKind(e.kind));
 
     const parentIds = opts.parents === false ? [] : notes.map((n) => threadRefs(n).parent).filter((id): id is string => !!id);
-    const quoteIds = notes.flatMap((n) => [...tagValues(n, 'q'), ...parseContent(n).quotes]);
+    const quoteIds = notes.flatMap((n) => [...tagValues(n, 'q'), ...parseContent(n).quotes]).filter((id) => HEX64.test(id));
     await this.fetchEvents([...parentIds, ...quoteIds]);
 
     const extra = [...parentIds, ...quoteIds].map((id) => this.events.get(id)).filter((e): e is Event => !!e);
     const pubkeys = [...events, ...notes, ...extra].flatMap((e) => [e.pubkey, ...tagValues(e, 'p').slice(0, 5)]);
     await this.loadMetas(pubkeys);
-    const stats = await this.stats([...new Set(notes.map((n) => n.id))]);
+    const noteIds = [...new Set(notes.map((n) => n.id))];
+    const [stats, polls] = await Promise.all([this.stats(noteIds), this.pollVotes(notes.filter((n) => n.kind === 1068))]);
 
     const posts: UPost[] = [];
     for (const ev of events) {
-      const note = ev.kind === 6 ? this.events.get(this.repostTarget(ev) ?? '') : ev;
-      if (!note || note.kind !== 1) continue;
+      const note = targetOf(ev);
+      if (!note || !isPostKind(note.kind)) continue;
       const post = this.toPost(note, stats.get(note.id), opts.parents !== false);
-      if (ev.kind === 6) {
+      if (note.kind === 1068) post.poll = this.pollOf(note, polls.get(note.id) ?? []);
+      if (REPOST_KINDS.has(ev.kind)) {
         post.repostedBy = this.author(ev.pubkey);
         post.sortAt = iso(ev.created_at);
         post.key = `${this.account.id}|${ev.id}`;
@@ -517,13 +619,34 @@ export class NostrClient implements NetworkClient {
 
   /** Converts a note whose related data is already loaded. */
   private toPost(ev: Event, s: Stats = { replies: 0, reposts: 0, likes: 0 }, withContext = true, depth = 0): UPost {
-    const parsed = parseContent(ev, this.nameOf);
+    const article = ev.kind === 30023;
+    const parsed = parseContent(article ? { content: '', tags: [] } : ev, this.nameOf);
+    // Pictures and videos (NIP-68/71) carry their files in imeta tags only.
+    if (ev.kind === 20 || ev.kind === 21 || ev.kind === 22) {
+      const known = new Set(parsed.media.map((m) => m.url));
+      for (const [url, meta] of imetaOf(ev.tags)) {
+        const type = mediaType(url, meta.m) ?? (ev.kind === 20 ? 'image' : 'video');
+        if (!known.has(url)) parsed.media.push(mediaFrom(url, meta, type));
+      }
+    }
+    const title = article || ev.kind === 21 || ev.kind === 22 ? firstTag(ev, 'title') : undefined;
+    let card = undefined as UPost['card'];
+    if (article) {
+      const summary = firstTag(ev, 'summary') || markdownPreview(ev.content);
+      const naddr = nip19.naddrEncode({ kind: 30023, pubkey: ev.pubkey, identifier: firstTag(ev, 'd') ?? '', relays: this.relays.slice(0, 2) });
+      parsed.text = summary;
+      parsed.segments = [{ kind: 'text', text: summary }];
+      card = { url: `https://njump.me/${naddr}`, title: title || 'Artikel', description: summary, image: firstTag(ev, 'image'), providerName: 'Nostr-Artikel' };
+    }
+    const mutedWord = ev.pubkey === this.pubkey ? undefined : matchMutedWord(this.viewer.mutes.words, { text: `${title ?? ''} ${parsed.text}`, tags: tagValues(ev, 't') });
     const refs = threadRefs(ev);
     const quoteId = tagValues(ev, 'q')[0] ?? parsed.quotes[0];
     const quoted = quoteId ? this.events.get(quoteId) : undefined;
     const parentEv = refs.parent ? this.events.get(refs.parent) : undefined;
     const cw = ev.tags.find((t) => t[0] === 'content-warning');
     const embed = parsed.firstLink ? detectEmbed(parsed.firstLink) : undefined;
+    if (!card && embed && parsed.firstLink) card = { url: parsed.firstLink, embedUrl: embed.embedUrl, providerName: embed.provider };
+    const rootId = refs.root ?? ev.id;
     const parentAuthor = parentEv?.pubkey ?? ev.tags.filter((t) => t[0] === 'p').pop()?.[1];
     return {
       key: `${this.account.id}|${ev.id}`,
@@ -535,19 +658,34 @@ export class NostrClient implements NetworkClient {
       author: this.author(ev.pubkey),
       createdAt: iso(ev.created_at),
       sortAt: iso(ev.created_at),
+      title,
       content: { text: parsed.text, segments: parsed.segments },
-      contentWarning: cw ? cw[1] || 'Inhaltswarnung' : undefined,
-      sensitive: !!cw,
+      contentWarning: mutedWord ? `Stummgeschaltetes Wort: „${mutedWord}“` : cw ? cw[1] || 'Inhaltswarnung' : undefined,
+      sensitive: !!cw || !!mutedWord,
+      hideReason: mutedWord ? `Stummgeschaltetes Wort: „${mutedWord}“` : undefined,
       media: parsed.media,
-      card: embed && parsed.firstLink ? { url: parsed.firstLink, embedUrl: embed.embedUrl, providerName: embed.provider } : undefined,
-      quote: depth === 0 && quoteId ? (quoted && quoted.kind === 1 ? this.toPost(quoted, undefined, false, depth + 1) : { unavailable: true, reason: 'Zitierter Beitrag nicht gefunden' }) : undefined,
+      card,
+      quote:
+        depth === 0 && quoteId
+          ? quoted && isPostKind(quoted.kind)
+            ? this.toPost(quoted, undefined, false, depth + 1)
+            : { unavailable: true, reason: 'Zitierter Beitrag nicht gefunden' }
+          : undefined,
       isReply: !!refs.parent,
-      parent: withContext && depth === 0 && parentEv?.kind === 1 ? this.toPost(parentEv, undefined, false, depth + 1) : undefined,
+      parent: withContext && depth === 0 && parentEv && isPostKind(parentEv.kind) ? this.toPost(parentEv, undefined, false, depth + 1) : undefined,
       replyTo: refs.parent ? { id: refs.parent, authorId: parentAuthor, handle: parentAuthor ? this.author(parentAuthor).handle : undefined } : undefined,
       replyRoot: refs.root ? { id: refs.root } : undefined,
       visibility: 'public',
       counts: { replies: s.replies, reposts: s.reposts, likes: s.likes },
-      viewer: { liked: !!s.liked, likeRef: s.liked, reposted: !!s.reposted, repostRef: s.reposted },
+      viewer: {
+        liked: !!s.liked,
+        likeRef: s.liked,
+        reposted: !!s.reposted,
+        repostRef: s.reposted,
+        bookmarked: this.viewer.bookmarks.has(ev.id),
+        pinned: ev.pubkey === this.pubkey && this.viewer.pins.has(ev.id),
+        threadMuted: this.viewer.mutes.threads.has(rootId),
+      },
       isOwn: ev.pubkey === this.pubkey,
     };
   }
@@ -556,7 +694,7 @@ export class NostrClient implements NetworkClient {
     const until = cursor ? Number(cursor) : undefined;
     let events = await this.query({ ...filter, limit: PAGE_SIZE, ...(until ? { until } : {}) });
     const oldest = events[events.length - 1]?.created_at;
-    if (opts.noReplies) events = events.filter((e) => e.kind !== 1 || !threadRefs(e).parent);
+    if (opts.noReplies) events = events.filter((e) => !isPostKind(e.kind) || !threadRefs(e).parent);
     let items = await this.hydrate(events);
     if (opts.onlyMedia) items = items.filter((p) => p.media.length && !p.repostedBy);
     return { items, cursor: oldest && events.length ? String(oldest - 1) : undefined };
@@ -571,6 +709,10 @@ export class NostrClient implements NetworkClient {
     ];
     const lists = await this.getLists().catch(() => []);
     lists.forEach((l) => feeds.push({ id: `list:${l.id}`, name: l.name, kind: 'list', description: l.description }));
+    if ((await this.getFollowedHashtags().catch(() => [])).length) {
+      feeds.push({ id: 'tags', name: 'Gefolgte Hashtags', kind: 'hashtag', description: 'Beiträge mit den Hashtags, denen du folgst' });
+    }
+    feeds.push({ id: 'articles', name: 'Artikel', kind: 'discover', description: 'Lange Texte (NIP-23) der Personen, denen du folgst' });
     feeds.push({ id: 'bookmarks', name: 'Lesezeichen', kind: 'bookmarks' });
     return feeds;
   }
@@ -579,9 +721,19 @@ export class NostrClient implements NetworkClient {
     if (feedId === 'home') {
       const authors = await this.following();
       if (!authors.length) return { items: [] };
-      return this.notePage({ kinds: [1, 6], authors: [...authors, this.pubkey].slice(0, 1000) }, cursor);
+      return this.notePage({ kinds: FEED_KINDS, authors: [...authors, this.pubkey].slice(0, 1000) }, cursor);
     }
-    if (feedId === 'global') return this.notePage({ kinds: [1] }, cursor);
+    if (feedId === 'global') return this.notePage({ kinds: POST_KINDS }, cursor);
+    if (feedId === 'tags') {
+      const tags = await this.getFollowedHashtags();
+      if (!tags.length) return { items: [] };
+      return this.notePage({ kinds: POST_KINDS, '#t': tags.map((t) => t.toLowerCase()) }, cursor);
+    }
+    if (feedId === 'articles') {
+      const authors = await this.following();
+      if (!authors.length) return { items: [] };
+      return this.notePage({ kinds: [30023], authors: authors.slice(0, 1000) }, cursor);
+    }
     if (feedId === 'bookmarks') {
       if (cursor) return { items: [] };
       const ids = tagValues(await this.ownList(10003), 'e').reverse();
@@ -612,11 +764,11 @@ export class NostrClient implements NetworkClient {
       const oldest = reactions[reactions.length - 1]?.created_at;
       return { items, cursor: oldest ? String(oldest - 1) : undefined };
     }
-    return this.notePage({ kinds: filter === 'media' ? [1] : [1, 6], authors: [pk] }, cursor, { onlyMedia: filter === 'media', noReplies: filter === 'posts' });
+    return this.notePage({ kinds: filter === 'media' ? [1, 20, 21, 22] : FEED_KINDS, authors: [pk] }, cursor, { onlyMedia: filter === 'media', noReplies: filter === 'posts' });
   }
 
   getHashtagFeed(tag: string, cursor?: string): Promise<Page<UPost>> {
-    return this.notePage({ kinds: [1], '#t': [tag.replace(/^#/, '').toLowerCase()] }, cursor);
+    return this.notePage({ kinds: POST_KINDS, '#t': [tag.replace(/^#/, '').toLowerCase()] }, cursor);
   }
 
   private postId(postOrId: string | UPost): string {
@@ -695,19 +847,20 @@ export class NostrClient implements NetworkClient {
   }
 
   async getRepostedBy(postId: string): Promise<Page<UProfile>> {
-    const reposts = await this.query({ kinds: [6], '#e': [this.postId(postId)], limit: 200 });
+    const reposts = await this.query({ kinds: [6, 16], '#e': [this.postId(postId)], limit: 200 });
     return { items: await this.profiles(reposts.map((r) => r.pubkey)) };
   }
 
   async getQuotes(postId: string): Promise<Page<UPost>> {
-    const events = await this.query({ kinds: [1], '#q': [this.postId(postId)], limit: PAGE_SIZE });
+    const events = await this.query({ kinds: POST_KINDS, '#q': [this.postId(postId)], limit: PAGE_SIZE });
     return { items: await this.hydrate(events) };
   }
 
   // ---------------- Interactions ----------------
 
   async like(post: UPost) {
-    const ev = await this.publishEvent({ kind: 7, content: '+', tags: [['e', post.id], ['p', post.author.id], ['k', '1']] });
+    const kind = this.events.get(post.id)?.kind ?? 1;
+    const ev = await this.publishEvent({ kind: 7, content: '+', tags: [['e', post.id], ['p', post.author.id], ['k', String(kind)]] });
     return ev.id;
   }
 
@@ -719,14 +872,18 @@ export class NostrClient implements NetworkClient {
 
   async repost(post: UPost) {
     const original = this.events.get(post.id);
-    const ev = await this.publishEvent({ kind: 6, content: original ? JSON.stringify(original) : '', tags: [['e', post.id, this.relays[0]], ['p', post.author.id]] });
+    // Notes are reposted with kind 6, every other kind with a generic repost (kind 16).
+    const kind = !original || original.kind === 1 ? 6 : 16;
+    const tags = [['e', post.id, this.relays[0]], ['p', post.author.id]];
+    if (kind === 16) tags.push(['k', String(original!.kind)]);
+    const ev = await this.publishEvent({ kind, content: original ? JSON.stringify(original) : '', tags });
     return ev.id;
   }
 
   async unrepost(post: UPost) {
     let ref = post.viewer.repostRef;
-    if (!ref) ref = (await this.query({ kinds: [6], authors: [this.pubkey], '#e': [post.id], limit: 5 }))[0]?.id;
-    if (ref) await this.deleteEvents([ref], 6);
+    if (!ref) ref = (await this.query({ kinds: [6, 16], authors: [this.pubkey], '#e': [post.id], limit: 5 }))[0]?.id;
+    if (ref) await this.deleteEvents([ref], this.events.get(ref)?.kind ?? 6);
   }
 
   async bookmark(post: UPost) {
@@ -743,7 +900,7 @@ export class NostrClient implements NetworkClient {
   }
 
   async deletePost(post: UPost) {
-    await this.deleteEvents([post.id], 1);
+    await this.deleteEvents([post.id], this.events.get(post.id)?.kind ?? 1);
   }
 
   async pinPost(post: UPost, pin: boolean) {
@@ -756,6 +913,129 @@ export class NostrClient implements NetworkClient {
     if (target.post) tags.push(['e', target.post.id, type], ['p', target.post.author.id]);
     else if (target.profile) tags.push(['p', target.profile.id, type]);
     await this.publishEvent({ kind: 1984, content: comment, tags });
+  }
+
+  // ---------------- Polls (NIP-88) ----------------
+
+  /** Latest vote (kind 1018) per person for each poll. */
+  private async pollVotes(polls: Event[]): Promise<Map<string, Event[]>> {
+    const out = new Map<string, Event[]>(polls.map((p) => [p.id, []]));
+    if (!polls.length) return out;
+    const relays = [...new Set([...this.relays, ...polls.flatMap((p) => tagValues(p, 'relay').map(normalizeRelay).filter((r): r is string => !!r))])];
+    const votes = await this.query({ kinds: [1018], '#e': polls.map((p) => p.id), limit: 2000 }, relays, 2500).catch(() => []);
+    for (const poll of polls) {
+      const ends = Number(firstTag(poll, 'endsAt')) || Infinity;
+      const latest = new Map<string, Event>();
+      for (const v of votes) {
+        if (!tagValues(v, 'e').includes(poll.id) || v.created_at > ends) continue;
+        const prev = latest.get(v.pubkey);
+        if (!prev || v.created_at > prev.created_at) latest.set(v.pubkey, v);
+      }
+      out.set(poll.id, [...latest.values()]);
+    }
+    return out;
+  }
+
+  private pollOf(poll: Event, votes: Event[]): UPoll {
+    const options = poll.tags.filter((t) => t[0] === 'option' && t[1]).map((t) => ({ id: t[1], title: t[2] ?? t[1] }));
+    const multiple = firstTag(poll, 'polltype') === 'multiplechoice';
+    const counts = new Map<string, number>();
+    let own: string[] | undefined;
+    for (const v of votes) {
+      let chosen = [...new Set(tagValues(v, 'response'))].filter((id) => options.some((o) => o.id === id));
+      if (!multiple) chosen = chosen.slice(0, 1);
+      chosen.forEach((id) => counts.set(id, (counts.get(id) ?? 0) + 1));
+      if (v.pubkey === this.pubkey) own = chosen;
+    }
+    const ends = Number(firstTag(poll, 'endsAt'));
+    return {
+      id: poll.id,
+      options: options.map((o) => ({ title: o.title, votes: counts.get(o.id) ?? 0 })),
+      multiple,
+      expiresAt: ends ? iso(ends) : undefined,
+      expired: !!ends && ends <= now(),
+      votesCount: [...counts.values()].reduce((a, b) => a + b, 0),
+      votersCount: votes.length,
+      voted: !!own?.length,
+      ownVotes: own?.map((id) => options.findIndex((o) => o.id === id)).filter((i) => i >= 0),
+    };
+  }
+
+  async votePoll(post: UPost, choices: number[]): Promise<UPost['poll']> {
+    const poll = this.events.get(post.id) ?? (await this.fetchEvent(post.id));
+    const options = poll.tags.filter((t) => t[0] === 'option' && t[1]).map((t) => t[1]);
+    const chosen = choices.map((i) => options[i]).filter((id): id is string => !!id);
+    if (!chosen.length) throw new Error('Bitte wähle eine Antwort aus.');
+    const relays = [...new Set([...tagValues(poll, 'relay').map(normalizeRelay).filter((r): r is string => !!r), ...this.relays])];
+    await this.publishEvent({ kind: 1018, content: '', tags: [['e', poll.id], ...chosen.map((id) => ['response', id])] }, relays);
+    const votes = await this.pollVotes([poll]);
+    return this.pollOf(poll, votes.get(poll.id) ?? []);
+  }
+
+  // ---------------- Muting: threads, words, hashtags ----------------
+
+  async muteThread(post: UPost, mute: boolean) {
+    await this.editList(10000, ['e', post.replyRoot?.id ?? post.id], mute);
+  }
+
+  async getMutedWords(): Promise<UMutedWord[]> {
+    const ev = await this.ownList(10000, true);
+    return [
+      ...tagValues(ev, 'word').map((value): UMutedWord => ({ id: `word:${value}`, value, targets: ['content', 'tag'] })),
+      ...tagValues(ev, 't').map((value): UMutedWord => ({ id: `t:${value}`, value: `#${value}`, targets: ['tag'] })),
+    ];
+  }
+
+  /** Words go into `word` tags, hashtags (or "hashtags only" entries) into `t` tags. */
+  private mutedWordTag(word: UMutedWord): string[] {
+    const value = word.value.trim();
+    if (value.startsWith('#') || !word.targets.includes('content')) return ['t', value.replace(/^#/, '').toLowerCase()];
+    return ['word', value.toLowerCase()];
+  }
+
+  async addMutedWord(word: UMutedWord) {
+    await this.editList(10000, this.mutedWordTag(word), true);
+  }
+
+  async removeMutedWord(word: UMutedWord) {
+    const [type, value] = word.id?.split(/:(.*)/s) ?? [];
+    await this.editList(10000, type && value !== undefined ? [type, value] : this.mutedWordTag(word), false);
+  }
+
+  // ---------------- Followed hashtags (NIP-51 interests) ----------------
+
+  async getFollowedHashtags(): Promise<string[]> {
+    return tagValues(await this.ownList(10015), 't');
+  }
+
+  async followHashtag(tag: string, follow: boolean) {
+    await this.editList(10015, ['t', tag.replace(/^#/, '').toLowerCase()], follow);
+  }
+
+  // ---------------- Zaps (NIP-57) ----------------
+
+  /**
+   * Creates a Lightning invoice for a zap to the author of a post. The zap
+   * request is signed here; paying the invoice is up to the user's wallet
+   * (opened through a `lightning:` link).
+   */
+  async zap(post: UPost, sats: number, comment = ''): Promise<string> {
+    const target = this.events.get(post.id) ?? (await this.fetchEvent(post.id));
+    const metaEvent = newest(await this.query({ kinds: [0], authors: [target.pubkey], limit: 3 }));
+    const meta = parseMeta(metaEvent);
+    if (!metaEvent || (!meta.lud16 && !meta.lud06)) throw new Error('Diese Person hat keine Lightning-Adresse angegeben und kann keine Zaps empfangen.');
+    // nostr-tools keeps its own fetch reference; hand it the app's (which can
+    // make cross-origin requests in the desktop and mobile apps).
+    nip57.useFetchImplementation(globalThis.fetch.bind(globalThis));
+    const endpoint = await nip57.getZapEndpoint(metaEvent);
+    if (!endpoint) throw new Error('Die Lightning-Adresse dieser Person nimmt keine Zaps an.');
+    const msats = Math.round(sats * 1000);
+    const request = finalizeEvent(nip57.makeZapRequest({ event: target, amount: msats, comment, relays: this.relays.slice(0, 4) }), this.key);
+    const url = `${endpoint}${endpoint.includes('?') ? '&' : '?'}amount=${msats}&nostr=${encodeURIComponent(JSON.stringify(request))}`;
+    const res = await fetch(url);
+    const data = (await res.json().catch(() => ({}))) as { pr?: string; reason?: string };
+    if (!res.ok || !data.pr) throw new Error(`Die Rechnung konnte nicht erstellt werden${data.reason ? `: ${data.reason}` : ''}.`);
+    return data.pr;
   }
 
   // ---------------- Composing ----------------
@@ -820,6 +1100,18 @@ export class NostrClient implements NetworkClient {
     }
     if (draft.contentWarning) tags.push(['content-warning', draft.contentWarning]);
     else if (draft.sensitive) tags.push(['content-warning', '']);
+    let kind = 1;
+    if (draft.poll && draft.poll.options.filter((o) => o.trim()).length >= 2) {
+      // NIP-88 poll: the text is the question, options get short IDs.
+      kind = 1068;
+      draft.poll.options
+        .map((o) => o.trim())
+        .filter(Boolean)
+        .forEach((label, i) => tags.push(['option', `o${i + 1}`, label]));
+      tags.push(['polltype', draft.poll.multiple ? 'multiplechoice' : 'singlechoice']);
+      if (draft.poll.expiresIn) tags.push(['endsAt', String(now() + draft.poll.expiresIn)]);
+      this.relays.slice(0, 3).forEach((r) => tags.push(['relay', r]));
+    }
     // Remove duplicate p tags.
     const seen = new Set<string>();
     const unique = tags.filter((t) => {
@@ -828,7 +1120,7 @@ export class NostrClient implements NetworkClient {
       seen.add(key);
       return true;
     });
-    const ev = await this.publishEvent({ kind: 1, content, tags: unique });
+    const ev = await this.publishEvent({ kind, content, tags: unique });
     const [post] = await this.hydrate([ev]).catch(() => [this.toPost(ev)]);
     return post;
   }
@@ -869,7 +1161,13 @@ export class NostrClient implements NetworkClient {
     return { items: await this.profiles([...(await this.muted())]) };
   }
 
-  async updateProfile(input: { displayName?: string; description?: string; avatar?: File; banner?: File }) {
+  /** NIP-05 address, website and Lightning address of the user's profile. */
+  async getProfileLinks(): Promise<NostrProfileLinks> {
+    const meta = parseMeta(newest(await this.query({ kinds: [0], authors: [this.pubkey], limit: 5 })));
+    return { nip05: meta.nip05 ?? '', website: meta.website ?? '', lud16: meta.lud16 ?? '' };
+  }
+
+  async updateProfile(input: { displayName?: string; description?: string; avatar?: File; banner?: File; links?: Partial<NostrProfileLinks> }) {
     const current = newest(await this.query({ kinds: [0], authors: [this.pubkey], limit: 5 }));
     const meta: Meta & Record<string, unknown> = { ...parseMeta(current) };
     if (input.displayName !== undefined) {
@@ -879,6 +1177,11 @@ export class NostrClient implements NetworkClient {
     if (input.description !== undefined) meta.about = input.description;
     if (input.avatar) meta.picture = (await this.upload(input.avatar)).url;
     if (input.banner) meta.banner = (await this.upload(input.banner)).url;
+    for (const [k, v] of Object.entries(input.links ?? {})) {
+      const value = v?.trim();
+      if (value) meta[k] = value;
+      else delete meta[k];
+    }
     await this.publishEvent({ kind: 0, content: JSON.stringify(meta), tags: current?.tags ?? [] });
     this.metas.set(this.pubkey, meta);
   }
@@ -899,24 +1202,27 @@ export class NostrClient implements NetworkClient {
 
   async getNotifications(cursor?: string, filter: 'all' | 'mentions' = 'all'): Promise<Page<UNotification>> {
     const until = cursor ? Number(cursor) : undefined;
-    const kinds = filter === 'mentions' ? [1] : [1, 6, 7, 9735];
-    const muted = await this.muted();
-    const events = (await this.query({ kinds, '#p': [this.pubkey], limit: 60, ...(until ? { until } : {}) })).filter((e) => e.pubkey !== this.pubkey && !muted.has(e.pubkey));
+    const kinds = filter === 'mentions' ? POST_KINDS : [...POST_KINDS, 6, 7, 16, 9735];
+    const mutes = await this.muteState();
+    const inMutedThread = (e: Event) => [...tagValues(e, 'e'), e.id].some((id) => mutes.threads.has(id));
+    const events = (await this.query({ kinds, '#p': [this.pubkey], limit: 60, ...(until ? { until } : {}) })).filter(
+      (e) => e.pubkey !== this.pubkey && !mutes.people.has(e.pubkey) && !inMutedThread(e),
+    );
     const oldest = events[events.length - 1]?.created_at;
-    const notes = events.filter((e) => e.kind === 1);
-    const subjects = events.filter((e) => e.kind !== 1).map((e) => tagValues(e, 'e').pop()).filter((id): id is string => !!id);
+    const notes = events.filter((e) => isPostKind(e.kind));
+    const subjects = events.filter((e) => !isPostKind(e.kind)).map((e) => tagValues(e, 'e').pop()).filter((id): id is string => !!id);
     await this.fetchEvents(subjects);
     const zapSenders = events.filter((e) => e.kind === 9735).map((e) => this.zapSender(e)).filter((p): p is string => !!p);
     await this.loadMetas([...events.map((e) => e.pubkey), ...zapSenders]);
     const posts = new Map((await this.hydrate(notes)).map((p) => [p.id, p]));
     const own = new Map(
-      (await this.hydrate(subjects.map((id) => this.events.get(id)).filter((e): e is Event => !!e && e.kind === 1), { parents: false })).map((p) => [p.id, p]),
+      (await this.hydrate(subjects.map((id) => this.events.get(id)).filter((e): e is Event => !!e && isPostKind(e.kind)), { parents: false })).map((p) => [p.id, p]),
     );
     const seen = this.lastSeen();
     const items: UNotification[] = [];
     for (const ev of events) {
       const base = { key: `${this.account.id}|${ev.id}`, sourceId: this.account.id, id: ev.id, createdAt: iso(ev.created_at), isRead: ev.created_at <= seen };
-      if (ev.kind === 1) {
+      if (isPostKind(ev.kind)) {
         const post = posts.get(ev.id);
         if (!post) continue;
         const parent = threadRefs(ev).parent;
@@ -935,8 +1241,9 @@ export class NostrClient implements NetworkClient {
         });
       } else {
         const subject = own.get(tagValues(ev, 'e').pop() ?? '');
-        if (!subject) continue;
-        items.push({ ...base, type: ev.kind === 6 ? 'repost' : 'like', actors: [this.author(ev.pubkey)], subject });
+        // Reactions with "-" are dislikes, which the app does not show.
+        if (!subject || (ev.kind === 7 && ev.content === '-')) continue;
+        items.push({ ...base, type: REPOST_KINDS.has(ev.kind) ? 'repost' : 'like', actors: [this.author(ev.pubkey)], subject });
       }
     }
     return { items, cursor: oldest ? String(oldest - 1) : undefined };
@@ -970,7 +1277,7 @@ export class NostrClient implements NetworkClient {
   async getUnreadCount() {
     const since = this.lastSeen();
     if (!since) return 0;
-    const events = await this.query({ kinds: [1, 6, 7, 9735], '#p': [this.pubkey], since: since + 1, limit: 100 }, this.relays, 2500);
+    const events = await this.query({ kinds: [...POST_KINDS, 6, 7, 16, 9735], '#p': [this.pubkey], since: since + 1, limit: 100 }, this.relays, 2500);
     return events.filter((e) => e.pubkey !== this.pubkey).length;
   }
 
@@ -1010,7 +1317,7 @@ export class NostrClient implements NetworkClient {
       return { ...empty, posts: page.items, cursor: page.cursor };
     }
     const until = cursor ? Number(cursor) : undefined;
-    const events = await this.query({ kinds: [1], search: q, limit: PAGE_SIZE, ...(until ? { until } : {}) }, relays);
+    const events = await this.query({ kinds: POST_KINDS, search: q, limit: PAGE_SIZE, ...(until ? { until } : {}) }, relays);
     const oldest = events[events.length - 1]?.created_at;
     return { ...empty, posts: await this.hydrate(events), cursor: oldest ? String(oldest - 1) : undefined };
   }
@@ -1025,8 +1332,41 @@ export class NostrClient implements NetworkClient {
     return pk && HEX64.test(pk) ? pk : undefined;
   }
 
+  /** Hashtags used by the most people on the account's relays in the last day. */
   async getTrends(): Promise<UTrend[]> {
-    return [];
+    const events = await this.query({ kinds: POST_KINDS, since: now() - 86_400, limit: 500 }, this.relays, 3000).catch(() => []);
+    const people = new Map<string, Set<string>>();
+    for (const ev of events) {
+      for (const tag of new Set(tagValues(ev, 't').map((t) => t.toLowerCase().replace(/^#/, '')))) {
+        if (!tag || tag.length > 40) continue;
+        if (!people.has(tag)) people.set(tag, new Set());
+        people.get(tag)!.add(ev.pubkey);
+      }
+    }
+    return [...people.entries()]
+      .filter(([, who]) => who.size >= 2)
+      .sort((a, b) => b[1].size - a[1].size)
+      .slice(0, 15)
+      .map(([name, who]) => ({ kind: 'tag', name, accounts: who.size, uses: events.filter((e) => tagValues(e, 't').some((t) => t.toLowerCase() === name)).length }));
+  }
+
+  /** People followed by many of the people the user follows. */
+  async getSuggestedProfiles(): Promise<UProfile[]> {
+    const mine = await this.following();
+    if (!mine.length) return [];
+    const exclude = new Set([...mine, this.pubkey, ...(await this.muted())]);
+    const sample = [...mine].sort(() => Math.random() - 0.5).slice(0, 60);
+    const lists = await this.query({ kinds: [3], authors: sample, limit: sample.length * 2 }, this.relays, 3000).catch(() => []);
+    const latest = new Map<string, Event>();
+    for (const l of lists) if (!latest.has(l.pubkey)) latest.set(l.pubkey, l);
+    const score = new Map<string, number>();
+    for (const l of latest.values()) for (const pk of new Set(tagValues(l, 'p'))) if (HEX64.test(pk) && !exclude.has(pk)) score.set(pk, (score.get(pk) ?? 0) + 1);
+    const best = [...score.entries()]
+      .filter(([, n]) => n >= 2)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 20)
+      .map(([pk]) => pk);
+    return this.profiles(best);
   }
 
   // ---------------- Lists (NIP-51 follow sets) ----------------
@@ -1060,7 +1400,7 @@ export class NostrClient implements NetworkClient {
   async getListFeed(listId: string, cursor?: string): Promise<Page<UPost>> {
     const authors = tagValues(await this.followSet(listId), 'p');
     if (!authors.length) return { items: [] };
-    return this.notePage({ kinds: [1, 6], authors }, cursor);
+    return this.notePage({ kinds: FEED_KINDS, authors }, cursor);
   }
 
   async getListMembers(listId: string): Promise<Page<UProfile>> {
@@ -1103,7 +1443,11 @@ export class NostrClient implements NetworkClient {
   private async loadDms(force = false): Promise<Rumor[]> {
     if (!this.secret) throw new NotSupportedError('Direktnachrichten mit einem Nur-Lesen-Konto');
     if (this.dms && !force && Date.now() - this.dms.at < 30_000) return this.dms.rumors;
-    const wraps = await this.query({ kinds: [1059], '#p': [this.pubkey], limit: 500 });
+    const [wraps, legacyIn, legacyOut] = await Promise.all([
+      this.query({ kinds: [1059], '#p': [this.pubkey], limit: 500 }),
+      this.query({ kinds: [4], '#p': [this.pubkey], limit: 300 }).catch(() => []),
+      this.query({ kinds: [4], authors: [this.pubkey], limit: 300 }).catch(() => []),
+    ]);
     const known = new Map((this.dms?.rumors ?? []).map((r) => [r.id, r]));
     for (const w of wraps) {
       try {
@@ -1111,6 +1455,18 @@ export class NostrClient implements NetworkClient {
         if (r.kind === 14 || r.kind === 15) known.set(r.id, r);
       } catch {
         /* not for us or damaged */
+      }
+    }
+    // Older direct messages (NIP-04, kind 4), still sent by many apps.
+    for (const ev of [...legacyIn, ...legacyOut]) {
+      if (known.has(ev.id)) continue;
+      const other = ev.pubkey === this.pubkey ? tagValues(ev, 'p')[0] : ev.pubkey;
+      if (!other || !HEX64.test(other)) continue;
+      try {
+        const content = nip04.decrypt(this.secret, other, ev.content);
+        known.set(ev.id, { id: ev.id, pubkey: ev.pubkey, created_at: ev.created_at, kind: 4, content, tags: [['p', ev.pubkey === this.pubkey ? other : this.pubkey]] });
+      } catch {
+        /* not decryptable */
       }
     }
     const rumors = [...known.values()].sort((a, b) => b.created_at - a.created_at);
@@ -1187,6 +1543,14 @@ export class NostrClient implements NetworkClient {
   async sendMessage(convoId: string, text: string): Promise<UMessage | undefined> {
     const recipients = convoId.split(',').filter((pk) => pk !== this.pubkey);
     const createdAt = now();
+    // Conversations that so far only used NIP-04 are answered the same way, so
+    // that apps without NIP-17 support still receive the reply.
+    const history = (this.dms?.rumors ?? []).filter((r) => this.convoOf(r) === convoId);
+    if (recipients.length === 1 && history.length && history.every((r) => r.kind === 4)) {
+      const ev = await this.publishEvent({ kind: 4, content: nip04.encrypt(this.key, recipients[0], text), tags: [['p', recipients[0]]] });
+      this.dms = undefined;
+      return { id: ev.id, convoId, sender: this.author(this.pubkey), fromSelf: true, text, createdAt: iso(ev.created_at) };
+    }
     const wraps = nip17.wrapManyEvents(this.key, recipients.map((publicKey) => ({ publicKey })), text, undefined, undefined, createdAt);
     // Deliver to the recipients' preferred DM relays (kind 10050) and our own.
     const inbox = await this.query({ kinds: [10050], authors: recipients, limit: 20 }).catch(() => []);

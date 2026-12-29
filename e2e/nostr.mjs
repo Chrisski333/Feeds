@@ -4,8 +4,9 @@
  * Every `wss://` connection of the page is answered by an in-process relay
  * that speaks NIP-01 (REQ/EVENT/CLOSE, EOSE, OK) and NIP-50 search. The test
  * signs in with a secret key through the interface, reads the timeline,
- * publishes a note, likes a post, opens a thread and the notifications, and
- * checks the signed events that reach the relay.
+ * publishes a note, likes a post, votes in a poll (NIP-88), sees a picture
+ * post (NIP-68), mutes a word (NIP-51), opens a thread and the notifications,
+ * and checks the signed events that reach the relay.
  *
  * Usage: node e2e/nostr.mjs [output folder]   (after `npm run build`)
  */
@@ -25,11 +26,17 @@ const bob = generateSecretKey();
 const ME = getPublicKey(me);
 const BOB = getPublicKey(bob);
 const sign = (sk, kind, content, tags = [], ago = 0) => finalizeEvent({ kind, content, tags, created_at: now - ago }, sk);
+const OTHER_VOTER = () => generateSecretKey();
 
 // ---------------- Relay contents ----------------
 const myNote = sign(me, 1, 'Mein erster Beitrag im Relay-Netz', [], 3600);
 const bobNote = sign(bob, 1, 'Hallo aus dem Relay-Netz #nostr https://img.test/berge-800x500.jpg', [['t', 'nostr']], 600);
+const poll = sign(bob, 1068, 'Welches Relay nutzt ihr?', [['option', 'a', 'Eigenes Relay'], ['option', 'b', 'Öffentliches Relay'], ['polltype', 'singlechoice'], ['endsAt', String(now + 86400)]], 500);
+const picture = sign(bob, 20, 'Abendlicht am See', [['imeta', 'url https://img.test/see-800x600.jpg', 'm image/jpeg', 'dim 800x600', 'alt See im Abendlicht']], 400);
 const store = [
+  poll,
+  picture,
+  sign(OTHER_VOTER(), 1018, '', [['e', poll.id], ['response', 'a']], 100),
   sign(me, 0, JSON.stringify({ name: 'ich', display_name: 'Ich Testperson', about: 'Teste Nostr' }), [], 7200),
   sign(bob, 0, JSON.stringify({ name: 'bob', display_name: 'Bob Relay', about: 'Betreibt Relays', picture: 'https://img.test/bob-100x100.svg' }), [], 7200),
   sign(me, 3, '', [['p', BOB]], 7000),
@@ -131,6 +138,31 @@ try {
     if (!note.tags.some((t) => t[0] === 't' && t[1] === 'nostr')) throw new Error(`hashtag tag missing: ${JSON.stringify(note.tags)}`);
   });
 
+  await step('Bild-Beitrag (NIP-68)', async () => {
+    await page.getByText('Abendlicht am See').first().waitFor();
+    await page.locator('img[src="https://img.test/see-800x600.jpg"]').first().waitFor();
+  });
+
+  await step('Umfrage abstimmen (NIP-88)', async () => {
+    const card = page.locator('article', { hasText: 'Welches Relay nutzt ihr?' }).first();
+    await card.getByRole('button', { name: /Öffentliches Relay/ }).click();
+    await card.getByRole('button', { name: 'Abstimmen', exact: true }).click();
+    for (let i = 0; i < 50 && !received.some((e) => e.kind === 1018); i++) await page.waitForTimeout(100);
+    const vote = received.find((e) => e.kind === 1018);
+    if (!vote?.tags.some((t) => t[0] === 'e' && t[1] === poll.id) || !vote.tags.some((t) => t[0] === 'response' && t[1] === 'b')) {
+      throw new Error(`vote is wrong: ${JSON.stringify(vote?.tags)}`);
+    }
+    await card.getByText('2 Stimmen').waitFor();
+    await shot('02b-umfrage');
+  });
+
+  await step('Zap im Beitragsmenü', async () => {
+    const card = page.locator('article', { hasText: 'Hallo aus dem Relay-Netz' }).first();
+    await card.getByRole('button', { name: /^(Mehr|Weitere Optionen)$/ }).first().click();
+    await page.getByRole('menuitem', { name: 'Zap senden …' }).waitFor();
+    await page.keyboard.press('Escape');
+  });
+
   await step('Gefällt mir', async () => {
     const card = page.locator('article', { hasText: 'Hallo aus dem Relay-Netz' }).first();
     await card.getByRole('button', { name: 'Gefällt mir' }).click();
@@ -152,6 +184,19 @@ try {
     await page.getByText('gefällt dein Beitrag').first().waitFor();
     await page.getByText('Schön, dass du da bist').first().waitFor();
     await shot('04-mitteilungen');
+  });
+
+  await step('Wort stummschalten (NIP-51)', async () => {
+    const acc = await page.evaluate(() => JSON.parse(localStorage.getItem('amf.accounts')).state.accounts[0].id);
+    await page.goto(`${ORIGIN}/moderation/${acc}`);
+    await page.getByRole('tab', { name: 'Wörter' }).click();
+    await page.getByLabel('Wort stummschalten').fill('Abendlicht');
+    await page.getByRole('button', { name: 'Hinzufügen' }).click();
+    for (let i = 0; i < 50 && !received.some((e) => e.kind === 10000); i++) await page.waitForTimeout(100);
+    const mutes = received.filter((e) => e.kind === 10000).pop();
+    if (!mutes?.tags.some((t) => t[0] === 'word' && t[1] === 'abendlicht')) throw new Error(`mute list is wrong: ${JSON.stringify(mutes?.tags)}`);
+    await page.getByText('abendlicht').first().waitFor();
+    await shot('04b-woerter');
   });
 
   await step('Profil', async () => {

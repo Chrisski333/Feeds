@@ -34,6 +34,7 @@ import {
   toggleRepost,
   vote,
   votePoll,
+  zapPost,
 } from '../lib/actions';
 import { Avatar, useConfirm, useMenu, usePrompt, type MenuItem } from './ui';
 import { DisplayName, RichText } from './RichText';
@@ -224,6 +225,16 @@ function PostCardInner({ post, focus, threadBelow, threadAbove, showSource, hide
         { icon: 'pin', label: post.viewer.pinned ? 'Vom Profil lösen' : 'Am Profil anpinnen', onClick: () => pinPost(post), hidden: !post.isOwn || !client?.pinPost },
         { icon: 'edit', label: 'Bearbeiten', onClick: () => openComposer({ editOf: post }), hidden: !post.isOwn || !features?.edit },
         { icon: 'mute', label: post.viewer.threadMuted ? 'Unterhaltung nicht mehr stummschalten' : 'Unterhaltung stummschalten', onClick: () => muteThread(post), hidden: !client?.muteThread },
+        {
+          icon: 'zap',
+          label: 'Zap senden …',
+          hidden: !client?.zap || post.isOwn,
+          onClick: async () => {
+            const amount = await prompt('Zap senden', 'Betrag in Sats (wird in deiner Lightning-Wallet bezahlt)', '21');
+            const sats = Math.floor(Number(amount?.replace(/[^\d]/g, '')));
+            if (sats > 0) await zapPost(post, sats);
+          },
+        },
         { icon: 'layers', label: 'Zu Sammlung hinzufügen …', onClick: () => setPfCollecting(true), hidden: !post.isOwn || !client || !isPixelfed(client.account) || !post.media.length },
         { icon: 'sliders', label: 'Wer darf antworten/zitieren …', onClick: () => setGating(true), hidden: !post.isOwn || !isBsky || !client?.setInteractionSettings },
         {

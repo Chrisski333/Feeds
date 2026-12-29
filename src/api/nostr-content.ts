@@ -59,7 +59,7 @@ export function imetaOf(tags: string[][]): Map<string, Record<string, string>> {
   return out;
 }
 
-function mediaFrom(url: string, meta: Record<string, string> | undefined, type: UMedia['type']): UMedia {
+export function mediaFrom(url: string, meta: Record<string, string> | undefined, type: UMedia['type']): UMedia {
   const [w, h] = (meta?.dim ?? '').split('x').map(Number);
   return {
     type,
